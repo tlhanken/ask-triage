@@ -70,13 +70,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .badge.critical { color: #ffd7d5; background: #4a1f1c; border-color: #7a2f2a; font-weight: 600; }
 .badge.flag { color: #ffe9b8; background: #4a3a12; border-color: #7a6220; }
 
-/* ---------- triage ---------- */
-.capacity { margin-bottom: 16px; }
-.bar { height: 10px; background: var(--panel2); border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
-.bar > i { display: block; height: 100%; background: var(--good); transition: width .15s ease; }
-.bar > i.over { background: var(--bad); }
-.capacity .row { display: flex; justify-content: space-between; margin-bottom: 6px; }
-
+/* ---------- card / prompt ---------- */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
 .card h2 { margin: 0 0 4px; font-size: 18px; }
 .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 16px; }
@@ -118,8 +112,6 @@ tr.clickable { cursor: pointer; }
   background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
   padding: 7px 12px; border-radius: 8px;
 }
-.group { margin-bottom: 18px; }
-.group-head { color: var(--dim); font-weight: 600; margin: 10px 0 4px; }
 
 /* ---------- sprint board ---------- */
 .board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 12px; align-items: flex-start; }
@@ -225,16 +217,10 @@ tr.clickable { cursor: pointer; }
 .combo-list li { padding: 6px 9px; border-radius: 7px; cursor: pointer; font-size: 13px; }
 .combo-list li.on { background: var(--panel2); color: var(--ink); }
 .combo-list li.dim { cursor: default; }
-.review-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.review-head .spacer { flex: 1; }
 .review-row { display: flex; align-items: baseline; gap: 10px; }
 .review-row .spacer { flex: 1; }
-.review-sum { margin: 12px 0 0; }
 ul.alerts { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 8px; }
 ul.alerts li { display: flex; align-items: baseline; gap: 10px; }
-.review-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-.review-controls .spacer { flex: 1; }
-.stamped { border-top: 1px dashed var(--line); padding-top: 12px; margin-top: 6px; }
 .tier {
   border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 12px; margin-top: 12px; background: var(--panel2);
@@ -265,10 +251,11 @@ button.mini:hover { color: var(--ink); }
 .log .when { color: var(--dim); min-width: 130px; }
 .log .what { flex: 1; }
 .log .tag { font-weight: 600; }
-.tag.Accept { color: var(--good); }
-.tag.Defer { color: var(--warn); }
+.tag.Accept, .tag.Done { color: var(--good); }
+.tag.Defer, .tag.Carry-over { color: var(--warn); }
 .tag.Decline { color: var(--bad); }
 .tag.Block { color: var(--accent); }
+.tag.Unschedule { color: var(--dim); }
 
 .toast {
   position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
@@ -277,7 +264,7 @@ button.mini:hover { color: var(--ink); }
 }
 
 @media print {
-  header.top, nav.tabs, .toolbar, .keys, .capacity, .modal { display: none !important; }
+  header.top, nav.tabs, .toolbar, .keys, .modal { display: none !important; }
   body { background: #fff; color: #000; }
   .card { border: none; padding: 0; }
   a { color: #000; }
@@ -301,7 +288,6 @@ nav.steps .count {
 .due-field label { display: flex; flex-direction: column; gap: 4px; }
 .due-field label.check, label.radio { flex-direction: row; align-items: center; gap: 6px; }
 .nudges { margin-top: 12px; }
-.flabel { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
 .tcont {
   display: block; width: 100%; text-align: left; margin-bottom: 6px; padding: 4px 8px;
   background: transparent; color: var(--ink); border: 1px dashed var(--line); border-radius: 6px;

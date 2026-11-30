@@ -247,6 +247,47 @@ describe("the data endpoint", () => {
     expect(JSON.parse(res.body).backup).toBeUndefined();
     expect(await fs.readdir(dir)).toEqual(["register.json"]);
   });
+
+  it("serializes concurrent writes so only one wins on the same ETag", async () => {
+    await post(register(2));
+    const etag = (await get()).headers.etag;
+    const headers = { "content-type": "application/json", host: "localhost:5173", "if-match": etag };
+    const reqA = new FakeReq("/__data", "POST", register(3), headers);
+    const reqB = new FakeReq("/__data", "POST", register(4), headers);
+    const resA = new FakeRes();
+    const resB = new FakeRes();
+    handler(reqA, resA, () => { throw new Error("should not fall through"); });
+    handler(reqB, resB, () => { throw new Error("should not fall through"); });
+    reqA.send();
+    reqB.send();
+    await Promise.all([resA.done, resB.done]);
+    expect([resA.statusCode, resB.statusCode].sort()).toEqual([200, 409]);
+    expect(JSON.parse(await fs.readFile(file, "utf8")).tickets).toHaveLength(3);
+    expect(await fs.readdir(dir)).toEqual(["register.json"]);
+  });
+
+  it("preserves multi-byte UTF-8 characters split across chunks", async () => {
+    const payload = JSON.stringify({ version: 5, tickets: [{ id: 1, name: "TKT-01 — em-dash" }], decisions: [], history: [] });
+    const bytes = Buffer.from(payload, "utf8");
+    const split = bytes.indexOf(0xe2) + 1;                        // mid-character inside "—"
+    const req = new FakeReq("/__data", "POST", "", { "content-type": "application/json", host: "localhost:5173" });
+    const res = new FakeRes();
+    handler(req, res, () => { throw new Error("should not fall through"); });
+    // Feed two Buffer chunks directly to the registered listeners.
+    const rawReq = req as unknown as { handlers: Record<string, ((c?: unknown) => void)[]> };
+    for (const h of rawReq.handlers.data ?? []) h(bytes.subarray(0, split));
+    for (const h of rawReq.handlers.data ?? []) h(bytes.subarray(split));
+    for (const h of rawReq.handlers.end ?? []) h();
+    await res.done;
+    expect(res.statusCode).toBe(200);
+    expect(await fs.readFile(file, "utf8")).toBe(payload);
+  });
+
+  it("reports 500 instead of 204 when reading the file fails for a reason other than ENOENT", async () => {
+    await fs.mkdir(file);                                         // EISDIR on readFile
+    const res = await get();
+    expect(res.statusCode).toBe(500);
+  });
 });
 
 describe("decideVersion", () => {

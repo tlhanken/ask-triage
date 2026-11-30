@@ -43,7 +43,7 @@ export default function DecisionLog({ store }: { store: Store }) {
               <li key={d.id}>
                 <span className="when mono small">{localStamp(d.at)}</span>
                 <span className="what">
-                  <span className={"tag " + d.action} style={{ marginRight: 8 }}>{d.action}</span>
+                  <span className={"tag " + d.action.replace(/\s+/g, "-")} style={{ marginRight: 8 }}>{d.action}</span>
                   <b>{d.ticketLabel}</b> <span className="dim">[{d.projects.join(", ")}]</span>
                   {d.reason && <div className="dim small">{d.reason}{d.revisit ? ` — revisit ${d.revisit}` : ""}</div>}
                 </span>

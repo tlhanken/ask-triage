@@ -104,6 +104,34 @@ describe("plan: fill out", () => {
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
     expect(screen.getByText(/Nothing recorded yet/)).toBeTruthy();
   });
+
+  it("prompt submits on Enter, cancels on Escape from the reason input, and pauses j/k", () => {
+    render(<App />);
+    const first = screen.getByRole("heading", { level: 2 }).textContent;
+    fireEvent.keyDown(window, { key: "d" });
+    const reason = screen.getByLabelText("Reason");
+    fireEvent.keyDown(window, { key: "j" });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(first);
+    fireEvent.keyDown(reason, { key: "Escape" });
+    expect(screen.queryByLabelText("Reason")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "x" });
+    const declineReason = screen.getByLabelText("Reason");
+    fireEvent.change(declineReason, { target: { value: "out of scope" } });
+    fireEvent.submit(declineReason.closest("form")!);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).not.toBe(first);
+  });
+
+  it("ignores Plan shortcuts while a modal dialog is open", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/ }));
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "d" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText(/^1 of \d+/)).toBeTruthy();
+    expect(screen.queryByLabelText("Reason")).toBeNull();
+  });
 });
 
 describe("plan: schedule", () => {
@@ -136,6 +164,7 @@ describe("plan: schedule", () => {
     expect(colByTitle("v0.25")!.querySelector(".tcard")!.textContent).toContain(name);
     expect(colByTitle("v0.24")!.querySelector(".tcont")!.textContent).toMatch(/continuing → v0.25/);
     expect(colByTitle("v0.24")!.textContent).toMatch(/1\/8 units/);
+    expect(colByTitle("v0.24")!.querySelector(".empty-mini")).toBeNull();
   });
 
   it("adding a release adds its column", () => {
@@ -175,6 +204,21 @@ describe("plan: check", () => {
     expect(within(region()).getAllByRole("group")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
     expect(screen.getByText("close out 2 tickets")).toBeTruthy();
+  });
+
+  it("drops a close-out choice if that ticket leaves the close-out list", () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    startWith(shipped());
+    toStep(/Check/);
+    const region = () => screen.getByRole("region", { name: "Release close-out" });
+    const first = within(region()).getAllByRole("group")[0];
+    fireEvent.click(within(first).getByLabelText("Done"));
+    expect(within(region()).getByRole("button", { name: /Apply 1 choice/ })).toHaveProperty("disabled", false);
+    // Open the ticket from close-out and delete it
+    fireEvent.click(within(first).getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete ticket" }));
+    expect(within(region()).getByRole("button", { name: /Apply 0 choices/ })).toHaveProperty("disabled", true);
+    confirmSpy.mockRestore();
   });
 
   it("reports risks with the reason they matter", () => {
@@ -389,6 +433,35 @@ describe("editing in the browser", () => {
     for (const col of ["TKT", "Name", "Projects", "State", "Ships in", "Due", "Score", "Ticket"]) {
       expect(head).toContain(col);
     }
+  });
+
+  it("allows spaces in stakeholder names and blocks saving an invalid estimate", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /new ticket/i }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Space test" } });
+    const stakeholders = screen.getByLabelText(/Stakeholders/i) as HTMLInputElement;
+    fireEvent.change(stakeholders, { target: { value: "Dana R., Sam T." } });
+    expect(stakeholders.value).toBe("Dana R., Sam T.");
+
+    const est = screen.getByLabelText(/Estimated completion/i);
+    fireEvent.change(est, { target: { value: "0" } });
+    expect(screen.getByRole("button", { name: /save ticket/i })).toHaveProperty("disabled", true);
+    fireEvent.change(est, { target: { value: "2" } });
+    expect(screen.getByRole("button", { name: /save ticket/i })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: /save ticket/i }));
+
+    expect(load().tickets.find((t) => t.name === "Space test")?.stakeholders).toEqual(["Dana R.", "Sam T."]);
+  });
+
+  it("sorts Register by Due with dated tickets before undated ones", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    fireEvent.click(screen.getByRole("columnheader", { name: "Due" }));
+    const rows = screen.getAllByRole("row").slice(1);
+    const hasDate = rows.map((r) => /^\d{4}-\d{2}-\d{2}/.test(r.children[7].textContent ?? ""));
+    const firstUndated = hasDate.indexOf(false);
+    const lastDated = hasDate.lastIndexOf(true);
+    expect(firstUndated).toBeGreaterThan(lastDated);
   });
 });
 

@@ -69,15 +69,15 @@ export const clone = (t: Ticket): Ticket => ({
   stakeholders: [...t.stakeholders],
 });
 
-export function freshStore(): Store {
-  const tickets = seedTickets();
+export function freshStore(now = new Date()): Store {
+  const tickets = seedTickets(now);
   return {
     version: STORE_VERSION,
     tickets,
     decisions: [],
     settings: {
       ...DEFAULT_SETTINGS,
-      sprints: defaultSprints(),
+      sprints: defaultSprints(now),
       projects: [...DEFAULT_SETTINGS.projects],
       weights: { ...DEFAULT_SETTINGS.weights },
     },
@@ -95,8 +95,8 @@ export function freshStore(): Store {
  * keeps the decision log, which is append-only, and gives the demo tickets fresh
  * ids so no id is ever reused and no old decision attaches to a demo ticket.
  */
-export function resetToSeed(s: Store): Store {
-  const seed = freshStore();
+export function resetToSeed(s: Store, now = new Date()): Store {
+  const seed = freshStore(now);
   const start = s.nextTicketId;
   const tickets = seed.tickets.map((t, i) => ({ ...t, id: start + i }));
   return { ...s, tickets, settings: seed.settings, nextTicketId: start + tickets.length };
@@ -108,12 +108,16 @@ function looksValid(s: unknown): s is Store {
   return (
     !!v &&
     v.version === STORE_VERSION &&
+    typeof v.nextTicketId === "number" &&
+    typeof v.nextDecisionId === "number" &&
     Array.isArray(v.tickets) &&
     v.tickets.every(
       (t) =>
         typeof t.id === "number" &&
         typeof t.name === "string" &&
+        typeof t.summary === "string" &&
         Array.isArray(t.projects) &&
+        Array.isArray(t.stakeholders) &&
         typeof t.carryovers === "number" &&
         typeof t.noHardDate === "boolean" &&
         "sprint" in t &&
@@ -121,6 +125,8 @@ function looksValid(s: unknown): s is Store {
     ) &&
     Array.isArray(v.decisions) &&
     !!v.settings &&
+    !!v.settings.weights &&
+    typeof v.settings.weights === "object" &&
     Array.isArray(v.settings.sprints)
   );
 }

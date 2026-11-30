@@ -6,7 +6,7 @@ import { type Ticket } from "./schema";
  *
  *  None has an estimate: nobody has chosen one, and a default would stand in for
  *  that decision. So every seed ticket starts in Fill out. Two (12 and 14) also
- *  have no type, and some have no priority. */
+ *  have no type. */
 
 /** Built on demand, dated relative to `now`. A module-level `new Date()` would fix
  *  the dates at import time, before a test can set its clock. */

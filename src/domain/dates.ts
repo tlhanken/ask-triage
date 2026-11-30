@@ -54,9 +54,7 @@ export const daysUntil = (isoDate: string | null | undefined, now = new Date()):
  * single batch, on the day the weekly planning already runs, so deferring costs
  * one decision now and one look later instead of a low-grade daily nag.
  */
-export const REVISIT_WEEKDAY = 1;
-
-                 // Monday
+export const REVISIT_WEEKDAY = 1;                 // Monday
 
 export const REVISIT_WEEK_CHOICES = [1, 2, 4, 8] as const;
 
@@ -70,9 +68,7 @@ export function daysToRevisitDay(from = new Date(), weekday = REVISIT_WEEKDAY): 
 
 /** The revisit day n weeks out. n = 1 is the next one, and every result lands on REVISIT_WEEKDAY. */
 export function revisitInWeeks(n: number, from = new Date(), weekday = REVISIT_WEEKDAY): string {
-  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate());
-  d.setDate(d.getDate() + daysToRevisitDay(from, weekday) + (n - 1) * 7);
-  return iso(d);
+  return iso(addDays(from, daysToRevisitDay(from, weekday) + (n - 1) * 7));
 }
 
 /** A recorded revisit is due once its day has arrived. */

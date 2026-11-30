@@ -6,7 +6,7 @@ import { findSprint } from "../domain/releases";
 import { type DecisionAction, estimateLabel, externalLabel, label, priorityLabel, type Ticket } from "../domain/schema";
 import { type CloseOutChoice, defaultRevisit } from "../domain/decisions";
 import { type Move } from "../domain/optimize";
-import { checkReport, closeOutQueue, type FillOutItem, fillOutQueue, pipeline, scheduleQueue } from "../domain/pipeline";
+import { checkReport, closeOutQueue, type FillOutItem, fillOutQueue, type Pipeline, scheduleQueue } from "../domain/pipeline";
 import { type Store } from "../domain/store";
 import { DueField, EstimateField, PriorityField, TypeField } from "./fields";
 import Schedule from "./Schedule";
@@ -23,6 +23,7 @@ export type Step = "fill" | "schedule" | "check";
 
 interface Props {
   store: Store;
+  counts: Pipeline;
   step: Step;
   onStep: (s: Step) => void;
   onEdit: (t: Ticket) => void;
@@ -39,8 +40,7 @@ interface Props {
 }
 
 export default function Plan(props: Props) {
-  const { store, step, onStep } = props;
-  const p = useMemo(() => pipeline(store), [store]);
+  const { store, counts: p, step, onStep } = props;
   const fill = useMemo(() => fillOutQueue(store), [store]);
   const ready = useMemo(() => scheduleQueue(store), [store]);
   const check = useMemo(() => checkReport(store), [store]);
@@ -64,7 +64,7 @@ export default function Plan(props: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ignoreShortcut(e)) return;
+      if (ignoreShortcut(e) || document.querySelector(".prompt")) return;
       const k = e.key.toLowerCase();
       if (k === "j") { go(1); e.preventDefault(); }
       else if (k === "k") { go(-1); e.preventDefault(); }
@@ -132,13 +132,16 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
   onFill: (id: number, patch: Partial<Ticket>) => void;
   onDecide: (id: number, action: DecisionAction, reason: string, revisit: string | null) => void;
 }) {
-  const [pending, setPending] = useState<Pending | null>(null);
+  // Bind a pending decision prompt to the ticket it was opened for, so a ticket
+  // leaving the queue (e.g. its last field filled) never leaks the prompt onto the next one.
+  const [pending, setPending] = useState<{ ticketId: number; action: Pending } | null>(null);
   const [reason, setReason] = useState("");
   const [revisit, setRevisit] = useState("");
   const [toast, setToast] = useState<string | null>(null);
 
   const item = queue[at] ?? null;
   const t = item?.ticket ?? null;
+  const activePending = pending && t && pending.ticketId === t.id ? pending.action : null;
 
   const reset = () => { setPending(null); setReason(""); setRevisit(""); };
 
@@ -157,7 +160,7 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
       commit("Accept");
       return;
     }
-    setPending(action);
+    setPending({ ticketId: t.id, action });
     setReason("");
     setRevisit(action === "Decline" ? "" : defaultRevisit());
   };
@@ -172,13 +175,19 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ignoreShortcut(e)) return;
+      if (document.querySelector("[role='dialog']")) return;
       const k = e.key.toLowerCase();
-      if (pending) {
-        if (k === "enter") { commit(pending); e.preventDefault(); }
-        else if (k === "escape") reset();
+      if (activePending) {
+        // Escape works even while focus is inside the reason input; Enter inside the
+        // input submits the <form>, and Enter outside buttons submits here too.
+        if (k === "escape") { reset(); e.preventDefault(); }
+        else if (k === "enter" && !ignoreShortcut(e) && (e.target as HTMLElement | null)?.tagName !== "BUTTON") {
+          commit(activePending);
+          e.preventDefault();
+        }
         return;
       }
+      if (ignoreShortcut(e)) return;
       if (k === "escape") { reset(); return; }
       if (k === "]") {
         const next = queue.findIndex((x, i) => i > at && riskAlerts(x.ticket, store.settings).length > 0);
@@ -291,22 +300,22 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
         {t.notes && <p className="dim small" style={{ marginTop: 12 }}>{t.notes}</p>}
       </div>
 
-      {pending && (
-        <div className="prompt">
+      {activePending && (
+        <form className="prompt" onSubmit={(e) => { e.preventDefault(); commit(activePending); }}>
           <div className="small dim">
-            {pending === "Defer" && "Why later, and when to look again?"}
-            {pending === "Decline" && "Why won't this happen? (this is the honest bit — say it plainly)"}
-            {pending === "Block" && "What is it waiting on, from whom, and when to look again?"}
+            {activePending === "Defer" && "Why later, and when to look again?"}
+            {activePending === "Decline" && "Why won't this happen? (this is the honest bit — say it plainly)"}
+            {activePending === "Block" && "What is it waiting on, from whom, and when to look again?"}
           </div>
           <label htmlFor="decision-reason">Reason</label>
           <input id="decision-reason" autoFocus value={reason} onChange={(e) => setReason(e.target.value)}
-                 placeholder={pending === "Block" ? "waiting on the partner's sizing" : "one line"} />
-          {pending !== "Decline" && (
+                 placeholder={activePending === "Block" ? "waiting on the partner's sizing" : "one line"} />
+          {activePending !== "Decline" && (
             <>
               <label>Come back to it on</label>
               <div className="keys">
                 {REVISIT_WEEK_CHOICES.map((n) => (
-                  <button key={n} className={revisit === revisitInWeeks(n) ? "pick" : ""}
+                  <button type="button" key={n} className={revisit === revisitInWeeks(n) ? "pick" : ""}
                           onClick={() => setRevisit(revisitInWeeks(n))}>
                     {n === 1 ? "next week" : `${n} weeks`} — {dayLabel(revisitInWeeks(n))}
                   </button>
@@ -319,13 +328,13 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
             </>
           )}
           <div className="keys">
-            <button className="pick" onClick={() => commit(pending)}><b>↵</b> record {pending.toLowerCase()}</button>
-            <button onClick={reset}><b>esc</b> cancel</button>
+            <button type="submit" className="pick"><b>↵</b> record {activePending.toLowerCase()}</button>
+            <button type="button" onClick={reset}><b>esc</b> cancel</button>
           </div>
-        </div>
+        </form>
       )}
 
-      {!pending && (
+      {!activePending && (
         <div className="keys">
           {item.returned && (
             <button className="pick" onClick={() => start("Accept")}><b>a</b> take it on</button>
@@ -362,8 +371,12 @@ function Check({ store, report, closeOut, focusId, onEdit, onCloseOut }: {
   onCloseOut: (choices: { id: number; choice: CloseOutChoice }[]) => void;
 }) {
   // Nothing is pre-selected: every close-out choice is made on purpose.
+  // Drop choices for tickets that were edited or moved out of close-out since.
   const [choices, setChoices] = useState<Record<number, CloseOutChoice>>({});
-  const chosen = Object.entries(choices).map(([id, choice]) => ({ id: Number(id), choice }));
+  const eligible = new Map(closeOut.flatMap((c) => c.tickets.map((t) => [t.id, c.next] as const)));
+  const chosen = Object.entries(choices)
+    .map(([id, choice]) => ({ id: Number(id), choice }))
+    .filter((x) => eligible.has(x.id) && (x.choice !== "Carry over" || eligible.get(x.id) !== null));
 
   if (report.length === 0 && closeOut.length === 0) {
     return <div className="card empty">Nothing to check. No release is over capacity, and no scheduled work is late or at risk.</div>;

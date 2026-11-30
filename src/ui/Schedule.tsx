@@ -139,7 +139,9 @@ export default function Schedule({
               </span>
               <div className="spacer" />
               <button onClick={() => { onFillDates(); setPlan(null); }}>
-                Give them a two-week cadence
+                {store.settings.sprintLengthDays === 14
+                  ? "Give them a two-week cadence"
+                  : `Give them a ${store.settings.sprintLengthDays}-day cadence`}
               </button>
             </div>
           )}
@@ -187,7 +189,7 @@ export default function Schedule({
                   {sp.release ? `ships ${sp.release}` : "no release date"}
                   {toRelease !== null && !shipped && (
                     <span className={"chip mini " + (toRelease <= 7 ? "flag" : "")} style={{ marginLeft: 6 }}>
-                      {toRelease < 0 ? `${-toRelease}d late` : `${toRelease}d`}
+                      {toRelease}d
                     </span>
                   )}
                   {frozen && <span className="chip mini flag" style={{ marginLeft: 6 }}>frozen</span>}
@@ -334,7 +336,7 @@ function Column({
             </div>
           );
         })}
-        {tickets.length === 0 && <div className="dim small empty-mini">empty</div>}
+        {tickets.length === 0 && continuing.length === 0 && <div className="dim small empty-mini">empty</div>}
       </div>
     </div>
   );

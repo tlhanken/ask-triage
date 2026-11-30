@@ -81,6 +81,23 @@ describe("auto-optimize", () => {
     expect(s2.tickets.find((t) => t.id === plan[0].id)!.sprint).toBeNull();
   });
 
+  it("does not report an over-capacity release as both full and over", () => {
+    const s = freshStore();
+    const over: Store = {
+      ...s,
+      settings: { ...s.settings, commitTargetPerSprint: 1 },
+      tickets: [
+        { ...mk({ id: 100, estimate: 1, state: "Committed", sprint: "v0.23", priority: "Should", type: "Driver" }), noHardDate: true },
+        { ...mk({ id: 101, estimate: 1, state: "Committed", sprint: "v0.23", priority: "Should", type: "Driver" }), noHardDate: true },
+      ],
+    };
+    const r = optimizePlan(over, NOW);
+    expect(r.over).toContain("v0.23");
+    expect(r.full).not.toContain("v0.23");
+    expect(explainPlan(r)).toContain("v0.23 already over capacity");
+    expect(explainPlan(r)).not.toContain("v0.23 at capacity");
+  });
+
   it("never proposes a placement that starts too late", () => {
     const s = readyStore(3);
     const applied = applyPlan(s, optimizePlan(s, NOW).moves, NOW);
@@ -187,6 +204,22 @@ describe("release dates and feature freeze", () => {
     // A repair must not hand back a release that is already frozen or shipped.
     expect(filled.settings.sprints.every((sp) => !isFrozen(sp, NOW) && !hasShipped(sp, NOW))).toBe(true);
     expect(optimizePlan(filled, NOW).moves.length).toBeGreaterThan(0);
+  });
+
+  it("filling dates with a short sprint length never produces an already-frozen release", () => {
+    const s = readyStore();
+    for (const sprintLengthDays of [1, 5, 7]) {
+      const undated: Store = {
+        ...s,
+        settings: {
+          ...s.settings,
+          sprintLengthDays,
+          sprints: s.settings.sprints.map((sp) => ({ ...sp, freeze: null, release: null })),
+        },
+      };
+      const filled = fillReleaseDates(undated, NOW);
+      expect(filled.settings.sprints.every((sp) => !isFrozen(sp, NOW) && !hasShipped(sp, NOW))).toBe(true);
+    }
   });
 
   it("filling dates changes nothing when every release already has them", () => {

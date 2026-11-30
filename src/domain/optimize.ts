@@ -130,7 +130,7 @@ export function optimizePlan(s: Store, now = new Date()): OptimizeResult {
   return {
     moves,
     eligible: eligible.map((sp) => sp.name),
-    full: eligible.filter((sp) => load.get(sp.name)! >= target).map((sp) => sp.name),
+    full: eligible.filter((sp) => load.get(sp.name)! === target).map((sp) => sp.name),
     over: eligible.filter((sp) => load.get(sp.name)! > target).map((sp) => sp.name),
     undated: eligible.filter((sp) => sp.release === null).map((sp) => sp.name),
     skipped,
@@ -171,10 +171,9 @@ export function fillReleaseDates(s: Store, now = new Date()): Store {
     .sort(compareSprints);
   if (undated.length === 0) return s;
 
-  // Freeze a week before shipping, matching the default plan's lead. The lead
-  // matters: freeze-on-today would hand back a release that is already frozen,
-  // which is exactly the state this action exists to repair.
-  const lead = 7;
+  // Freeze a week before shipping when the sprint is long enough, or halfway
+  // through a shorter sprint, so the first repaired release never freezes today.
+  const lead = Math.min(7, Math.floor(s.settings.sprintLengthDays / 2));
   const dates: Record<string, { freeze: string; release: string }> = {};
   undated.forEach((name, i) => {
     const releaseIn = (i + 1) * s.settings.sprintLengthDays;

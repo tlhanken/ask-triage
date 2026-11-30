@@ -38,8 +38,12 @@ export function TypeField({ value, onChange, label = "Type" }: {
  * editor, which saves as a whole); otherwise it writes on Enter or on leaving the
  * field, so the Fill out card records one change rather than one per keystroke.
  */
-export function EstimateField({ value, onChange, live = false, label = "Estimate (sprints)" }: {
-  value: number | null; onChange: (v: number | null) => void; live?: boolean; label?: string;
+export function EstimateField({ value, onChange, onValidityChange, live = false, label = "Estimate (sprints)" }: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  onValidityChange?: (valid: boolean) => void;
+  live?: boolean;
+  label?: string;
 }) {
   const [text, setText] = useState(value === null ? "" : String(value));
   const parse = (t: string): number | null | undefined => {
@@ -49,7 +53,7 @@ export function EstimateField({ value, onChange, live = false, label = "Estimate
   };
   const commit = () => {
     const n = parse(text);
-    if (n === undefined) { setText(value === null ? "" : String(value)); return; }
+    if (n === undefined) { setText(value === null ? "" : String(value)); onValidityChange?.(true); return; }
     if (n !== value) onChange(n);
   };
   const bad = parse(text) === undefined;
@@ -60,6 +64,7 @@ export function EstimateField({ value, onChange, live = false, label = "Estimate
              onChange={(e) => {
                setText(e.target.value);
                const n = parse(e.target.value);
+               onValidityChange?.(n !== undefined);
                if (live && n !== undefined) onChange(n);
              }}
              onBlur={live ? undefined : commit}

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { derive, type DerivedTicket } from "../domain/assess";
+import { compareSprints } from "../domain/releases";
 import { CATEGORIES, externalLabel, PRIORITIES, priorityLabel, priorityRank, STATES, type Ticket } from "../domain/schema";
 import { type Store } from "../domain/store";
 
@@ -29,10 +30,29 @@ export default function Register({ store, onEdit }: { store: Store; onEdit: (t: 
         [t.name, t.summary, t.projects.join(" "), t.notes, t.stakeholders.join(" "), externalLabel(t.externalUrl)]
           .join(" ").toLowerCase().includes(needle));
     const dir = sort === "score" ? -1 : 1;
+    const dueRank = (t: DerivedTicket): [number, number] =>
+      t.daysToDue !== null ? [0, t.daysToDue] : t.noHardDate ? [1, 0] : [2, 0];
     return list.sort((a, b) => {
       if (sort === "priority") return priorityRank(a.priority) - priorityRank(b.priority);
-      const x = (a[sort] ?? 0) as number | string;
-      const y = (b[sort] ?? 0) as number | string;
+      if (sort === "daysToDue") {
+        const [ra, da] = dueRank(a);
+        const [rb, db] = dueRank(b);
+        return ra - rb || da - db || a.id - b.id;
+      }
+      if (sort === "sprint") {
+        if (a.sprint && b.sprint) return compareSprints(a.sprint, b.sprint);
+        return a.sprint ? -1 : b.sprint ? 1 : a.id - b.id;
+      }
+      if (sort === "ageDays") {
+        if (a.ageDays !== null && b.ageDays !== null) return a.ageDays - b.ageDays;
+        return a.ageDays !== null ? -1 : b.ageDays !== null ? 1 : a.id - b.id;
+      }
+      if (sort === "type") {
+        if (a.type && b.type) return a.type.localeCompare(b.type);
+        return a.type ? -1 : b.type ? 1 : a.id - b.id;
+      }
+      const x = a[sort] as number | string;
+      const y = b[sort] as number | string;
       if (typeof x === "number" && typeof y === "number") return (x - y) * dir;
       return String(x).localeCompare(String(y)) * dir;
     });

@@ -211,6 +211,12 @@ export default function App() {
       kind: "move", ticketId: id, sprint: sp,
     });
 
+  const confirmRemoveSprint = (name: string): boolean => {
+    if (!window.confirm(`Delete ${name}? Its tickets go back to the backlog — nothing is deleted.`)) return false;
+    act(`remove release ${name}`, (cur) => removeSprint(cur, name));
+    return true;
+  };
+
   const reset = () => {
     if (window.confirm(
       "Replace every ticket and release with the demo data? This is recorded, so it can be " +
@@ -265,6 +271,7 @@ export default function App() {
         {tab === "plan" && (
           <Plan
             store={store}
+            counts={p}
             step={step}
             onStep={setStep}
             onEdit={(t) => setEditing({ ticket: t })}
@@ -273,7 +280,7 @@ export default function App() {
             onCloseOut={closeOut}
             onMove={move}
             onAddSprint={(n) => act(`add release ${n}`, (cur) => addSprint(cur, n))}
-            onRemoveSprint={(n) => act(`remove release ${n}`, (cur) => removeSprint(cur, n))}
+            onRemoveSprint={confirmRemoveSprint}
             onShiftSprint={(n, d) => act(`reorder ${n}`, (cur) => shiftSprint(cur, n, d))}
             onApplyPlan={(moves: Move[]) =>
               act(`auto-optimize (${moves.length} moves)`, (cur) => applyPlan(cur, moves))}
@@ -366,10 +373,7 @@ export default function App() {
               setEditingSprint(null);
             }}
             onDelete={() => {
-              if (window.confirm(`Delete ${sp.name}? Its tickets go back to the backlog — nothing is deleted.`)) {
-                act(`remove release ${sp.name}`, (cur) => removeSprint(cur, sp.name));
-                setEditingSprint(null);
-              }
+              if (confirmRemoveSprint(sp.name)) setEditingSprint(null);
             }}
           />
         );

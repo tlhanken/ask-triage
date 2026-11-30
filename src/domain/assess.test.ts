@@ -29,8 +29,10 @@ describe("derivation matches the spreadsheet", () => {
   });
 
   it("does not flag closed tickets", () => {
-    const done = mk({ state: "Done", opened: "2026-01-01", lastTouched: "2026-01-01" });
+    const done = mk({ state: "Done", priority: "Critical", sprint: null, opened: "2026-01-01", lastTouched: "2026-01-01" });
+    const declined = mk({ state: "Won't Do", priority: "Critical", sprint: null, opened: "2026-01-01", lastTouched: "2026-01-01" });
     expect(computeFlags(done, DEFAULT_SETTINGS, NOW)).toEqual([]);
+    expect(computeFlags(declined, DEFAULT_SETTINGS, NOW)).toEqual([]);
   });
 
   it("SLIPPED fires once carryovers reach the threshold", () => {

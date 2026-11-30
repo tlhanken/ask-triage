@@ -15,7 +15,8 @@ export function decisionsToMarkdown(s: Store, now = new Date()): string {
   L.push("");
   L.push(`${d.length} decisions · ${by("Accept").length} accepted · ${by("Defer").length} deferred · ` +
          `${by("Decline").length} declined · ${by("Block").length} blocked · ` +
-         `${by("Done").length} done · ${by("Carry over").length} carried over`);
+         `${by("Done").length} done · ${by("Carry over").length} carried over` +
+         (by("Unschedule").length ? ` · ${by("Unschedule").length} unscheduled` : ""));
   L.push("");
 
   const section = (title: string, action: string, detail: (x: Decision) => string) => {
@@ -30,6 +31,7 @@ export function decisionsToMarkdown(s: Store, now = new Date()): string {
   section("Accepted", "Accept", (x) => (x.sprint ? `ships in ${x.sprint}.` : "ready to schedule."));
   section("Done", "Done", (x) => (x.sprint ? `shipped in ${x.sprint}.` : "done."));
   section("Carried over", "Carry over", (x) => `now ships in ${x.sprint}.`);
+  section("Back to backlog", "Unschedule", (x) => x.reason || "back to backlog");
   section("Deferred", "Defer", (x) => `${x.reason}${revisit(x)}`);
   section("Declined — won't do", "Decline", (x) => x.reason || "declined");
   section("Blocked / handed back", "Block", (x) => `${x.reason || "needs input"}${revisit(x)}`);
@@ -64,7 +66,7 @@ export function registerToCsv(s: Store, now = new Date()): string {
     "score", "flags", "externalUrl"];
   const q = (v: unknown): string => {
     const t = v === null || v === undefined ? "" : String(v);
-    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
   const rows = s.tickets.map((t) => {
     const d: DerivedTicket = derive(t, s.settings, now);

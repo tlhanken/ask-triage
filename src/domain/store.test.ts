@@ -198,6 +198,9 @@ describe("one way in for every load path", () => {
     expect(readStore(JSON.stringify({ tickets: [] }))).toBeNull();               // no settings
     expect(readStore(JSON.stringify({ ...s, version: 2 }))).toBeNull();          // unknown version
     expect(readStore(JSON.stringify({ ...s, tickets: [{ id: "x" }] }))).toBeNull();
+    expect(readStore(JSON.stringify({ ...s, settings: { ...s.settings, weights: null } }))).toBeNull();
+    expect(readStore(JSON.stringify({ ...s, nextTicketId: "nope" }))).toBeNull();
+    expect(readStore(JSON.stringify({ ...s, tickets: [{ ...s.tickets[0], stakeholders: null }] }))).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import nodePath from "node:path";
 
@@ -163,7 +163,7 @@ export function refuseRequest(req: Req): { status: number; reason: string } | nu
  */
 async function writeAtomically(file: string, body: string): Promise<void> {
   await fs.mkdir(nodePath.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tmp, body, "utf8");
     await fs.rename(tmp, file);
@@ -175,6 +175,10 @@ async function writeAtomically(file: string, body: string): Promise<void> {
 
 /** The middleware, exported so it can be driven directly in tests. */
 export function localDataFile(file = nodePath.resolve(process.cwd(), "data/register.json")) {
+  // Serialize POST read-check-write cycles so two concurrent saves with the same
+  // If-Match ETag cannot both pass decideVersion and overwrite each other.
+  let writeQueue: Promise<void> = Promise.resolve();
+
   const handler = (req: Req, res: Res, next: Next): void => {
     const path = (req.url ?? "").split("?")[0];
     if (path !== ENDPOINT) return next();
@@ -186,9 +190,15 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
           res.setHeader("etag", etagOf(text));
           res.end(req.method === "HEAD" ? undefined : text);
         })
-        .catch(() => {
-          res.statusCode = 204;                 // no file yet is not an error
-          res.end();
+        .catch((err: unknown) => {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            res.statusCode = 204;                 // no file yet is not an error
+            res.end();
+            return;
+          }
+          res.statusCode = 500;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ ok: false, error: String(err) }));
         });
       return;
     }
@@ -203,10 +213,15 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
       return;
     }
 
-    let body = "";
-    req.on("data", (chunk) => { body += String(chunk ?? ""); });
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => {
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      }
+    });
     req.on("end", () => {
-      void (async () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const run = async () => {
         const existing = await fs.readFile(file, "utf8").catch(() => null);
         const refuse = (reason: string, stale: boolean) => {
           res.statusCode = 409;                 // conflict: nothing was written
@@ -232,7 +247,8 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
           res.statusCode = 500;
           res.end(JSON.stringify({ ok: false, error: String(err) }));
         }
-      })();
+      };
+      writeQueue = writeQueue.then(run, run);
     });
   };
 

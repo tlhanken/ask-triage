@@ -23,7 +23,7 @@ export function computeFlags(t: Ticket, s: Settings, now = new Date()): Flag[] {
   const age = daysSince(t.opened, now);
   const toDue = daysUntil(t.dueDate, now);
 
-  if (t.priority === "Critical" && !t.sprint) out.push("UNPLANNED");
+  if (live && t.priority === "Critical" && !t.sprint) out.push("UNPLANNED");
   if (live && toDue !== null && toDue <= s.weights.dueRiskDays) out.push("DATE-RISK");
   if (live && t.carryovers >= s.weights.slippageThreshold) out.push("SLIPPED");
   if (live && t.lastTouched && daysSince(t.lastTouched, now)! > s.weights.staleDays) out.push("STALE");
@@ -100,7 +100,7 @@ export function nudges(t: Ticket): Alert[] {
  * What is going wrong with one ticket: Check's per-ticket items.
  *
  * Closed work cannot slip, so it raises nothing. Release-level problems (over
- * capacity, scope after freeze) need the whole register and are added in the store.
+ * capacity, scope after freeze) need the whole register and are added in pipeline.ts.
  */
 export function riskAlerts(t: Ticket, s: Settings, now = new Date()): Alert[] {
   const out: Alert[] = [];

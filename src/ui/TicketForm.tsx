@@ -30,6 +30,10 @@ export default function TicketForm({
     projects: [...initial.projects],
     stakeholders: [...initial.stakeholders],
   });
+  // Keep raw text while editing so spaces inside names (e.g. "Dana R.") aren't
+  // stripped mid-keystroke; split and trim only on submit.
+  const [stakeholdersText, setStakeholdersText] = useState(initial.stakeholders.join(", "));
+  const [estimateValid, setEstimateValid] = useState(true);
   const set = <K extends keyof Omit<Ticket, "id">>(k: K, v: Omit<Ticket, "id">[K]) =>
     setD((cur) => ({ ...cur, [k]: v }));
 
@@ -86,11 +90,11 @@ export default function TicketForm({
       name: d.name.trim(),
       summary: d.summary.trim(),
       notes: d.notes.trim(),
-      stakeholders: d.stakeholders.map((s) => s.trim()).filter(Boolean),
+      stakeholders: stakeholdersText.split(",").map((s) => s.trim()).filter(Boolean),
       externalUrl: d.externalUrl?.trim() || null,
       dueDate: d.dueDate || null,
     };
-    if (!draft.name) return;
+    if (!draft.name || !estimateValid) return;
     onSave(draft, editingId);
   };
 
@@ -178,7 +182,7 @@ export default function TicketForm({
                     onChange={(v) => setD((cur) => ({ ...cur, ...v }))} />
 
           <EstimateField live label="Estimated completion (sprints)" value={d.estimate}
-                         onChange={(v) => set("estimate", v)} />
+                         onChange={(v) => set("estimate", v)} onValidityChange={setEstimateValid} />
 
           <PriorityField value={d.priority} onChange={(v) => set("priority", v)} />
 
@@ -189,8 +193,8 @@ export default function TicketForm({
           <summary>Optional fields <span className="dim small">stakeholders, notes — never required</span></summary>
           <div className="form">
             <label>Stakeholders (comma separated)
-              <input value={d.stakeholders.join(", ")}
-                     onChange={(e) => set("stakeholders", e.target.value.split(",").map((s) => s.trim()))}
+              <input value={stakeholdersText}
+                     onChange={(e) => setStakeholdersText(e.target.value)}
                      placeholder="Dana R., Sam T." />
             </label>
 
@@ -221,7 +225,7 @@ export default function TicketForm({
           )}
           <div className="spacer" />
           <button onClick={onCancel}>Cancel</button>
-          <button className="pick" onClick={submit} disabled={!d.name.trim()}>Save ticket</button>
+          <button className="pick" onClick={submit} disabled={!d.name.trim() || !estimateValid}>Save ticket</button>
         </div>
       </div>
     </div>
