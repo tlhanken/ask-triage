@@ -40,8 +40,11 @@ ask for background metadata.
 
 ### Requirement: External ticket link
 
-A ticket MAY reference an external ticket. The link SHALL be stored; a display
-label SHALL be derived from it.
+A ticket MAY reference external tickets: one, or several when they are the same
+real issue, one per line, its own first. The links SHALL be stored; display labels
+SHALL be derived from them, and the ticket SHALL be named by its first. Each link
+SHALL be stored clean however it was pasted: unwrapped from Outlook Safe Links, and
+a Revel link cut at its CUST key.
 
 #### Scenario: Label derived from link
 
@@ -53,6 +56,30 @@ label SHALL be derived from it.
 
 - WHEN a ticket has no external link
 - THEN the derived label is empty
+
+#### Scenario: Pasted from Outlook
+
+- WHEN a Revel link copied from an Outlook notification, wrapped in Safe Links and
+  carrying tracking, is pasted as a ticket's link
+- THEN the plain Revel link is stored, ending at its key, such as CUST-9002
+- AND the ticket is shown as CUST-9002
+
+#### Scenario: Other links
+
+- WHEN a link that is neither Safe Links nor a Revel ticket is pasted
+- THEN it is stored as pasted, trimmed
+
+#### Scenario: The same issue filed several times
+
+- WHEN a ticket's links are CUST-9003, then CUST-9004 and CUST-9005
+- THEN it is named CUST-9003
+- AND every card, row and detail that shows its link shows all three, each opening its own ticket
+- AND the Outlook scan counts all three as tracked
+
+#### Scenario: Repeats and spacing
+
+- WHEN the same link is pasted twice, or links are pasted on one line
+- THEN each link is stored once, one per line
 
 ### Requirement: Relevant projects
 
@@ -173,7 +200,8 @@ release first, and SHALL be changeable by the owner.
 
 ### Requirement: Priority flags surface contradictions
 
-The system SHALL derive flags from stored data without manual entry.
+The system SHALL derive flags from stored data without manual entry. Bug fix and
+Critical are both urgent: either, with no sprint, is flagged UNPLANNED.
 
 #### Scenario: Slippage
 
@@ -188,6 +216,11 @@ The system SHALL derive flags from stored data without manual entry.
 #### Scenario: Critical with no sprint
 
 - WHEN a ticket is marked Critical and is assigned to no sprint
+- THEN it is flagged UNPLANNED
+
+#### Scenario: Bug fix with no sprint
+
+- WHEN a ticket is marked Bug fix and is assigned to no sprint
 - THEN it is flagged UNPLANNED
 
 ### Requirement: Local-first persistence
@@ -236,7 +269,10 @@ cache of it.
 ### Requirement: Updating people without a backend
 
 The system SHALL produce a decision summary and a per-project summary, and SHALL
-allow the register to be exported as CSV and JSON.
+allow the register to be exported as CSV and JSON. Every export SHALL be offered
+from one place reachable from every screen, each saying what it holds and whether
+the app can load it back. The JSON report and the CSV SHALL name each ticket, and
+give its place and its number there as the app shows them.
 
 #### Scenario: Summary export
 
@@ -244,6 +280,37 @@ allow the register to be exported as CSV and JSON.
 - THEN a markdown summary groups them by accepted, deferred, declined, blocked,
   done and carried over
 - AND every deferral and every block carries its reason and revisit date
+
+#### Scenario: Exports from any screen
+
+- WHEN the user opens Export on any tab
+- THEN the decision summary, the project view, the tickets as CSV, the JSON
+  report and the full backup are offered
+- AND the JSON report is marked as not loadable, and the backup as loadable
+
+#### Scenario: Reading the JSON report alone
+
+- WHEN the JSON report is opened outside the app
+- THEN each ticket carries its key, such as CUST-9006 or TKT-90, beside its fields
+- AND the file says it is a report and not a backup
+
+#### Scenario: The report's numbers match the screen
+
+- WHEN ranked tickets have been scheduled, and TKT-91 is first in Ready to schedule
+- THEN the report gives TKT-91 the place Ready to schedule and rank 1
+- AND a ticket in a release has that release as its place, numbered as its column shows it
+- AND unranked, unfinished, set-aside and closed work has a place and no number
+- AND set-aside work on its revisit day is in Fill out, as Plan shows it
+
+#### Scenario: The CSV numbers match the report
+
+- WHEN the tickets are exported as CSV
+- THEN each row has the same place and rank as the JSON report gives that ticket
+
+#### Scenario: Declined work
+
+- WHEN a ticket in a release is declined
+- THEN its place is Won't Do, not the release
 
 ### Requirement: Release assignment by dragging
 
@@ -271,10 +338,10 @@ ready or not.
 
 Auto-optimize SHALL produce a proposal for assigning releases, SHALL show the
 proposal before anything changes, and SHALL apply it only on explicit
-confirmation. It SHALL place only tickets that are ready to schedule, SHALL NOT
-move a ticket that already has a release, SHALL NOT propose work that would take
-any release it spans over capacity, SHALL NOT propose a span that includes a
-release that has shipped, and SHALL order dated work before undated work.
+confirmation. It SHALL place only tickets that are ready to schedule and ranked,
+SHALL NOT move a ticket that already has a release, SHALL NOT propose work that
+would take any release it spans over capacity, SHALL NOT propose a span that
+includes a release that has shipped, and SHALL place work in rank order.
 
 #### Scenario: Preview before applying
 
@@ -320,6 +387,17 @@ release that has shipped, and SHALL order dated work before undated work.
 
 - WHEN a ticket is not ready to schedule
 - THEN auto-optimize does not propose it
+
+#### Scenario: Only ranked work is placed
+
+- WHEN a ready ticket has not been ranked in Prioritize
+- THEN auto-optimize does not propose it
+- AND when nothing ranked is waiting, the proposal says so
+
+#### Scenario: The ranking decides who gets room first
+
+- WHEN two ranked tickets compete for the last room in a release
+- THEN the one ranked higher is placed there
 
 ### Requirement: Version history and revert
 
@@ -476,15 +554,22 @@ sprint, planned, carryovers, lastTouched, closed). The tiers SHALL NOT overlap.
 
 ### Requirement: Estimated completion length
 
-A ticket SHALL carry an estimate of how many sprints it expects to take, as a
-whole number of one or more, or no estimate yet. A scheduled ticket whose ship
-release ships after its due date SHALL be reported as not fitting.
+A ticket SHALL carry an estimate of the effort it needs in FTE-sprints (one
+person working one sprint), as any number above zero, or no estimate yet. A
+scheduled ticket whose ship release ships after its due date SHALL be reported as
+not fitting.
 
 #### Scenario: Estimate is expressed in sprints
 
 - WHEN an estimate is chosen
-- THEN it is a whole number of sprints, one or more
+- THEN it is a number of FTE-sprints (one person for one sprint) above zero, such
+  as 0.5, 1 or 2.5
 - AND it may be left unset until someone decides it
+
+#### Scenario: Zero or less is refused
+
+- WHEN an estimate of zero or less is entered
+- THEN it is not accepted, and the field says what is
 
 #### Scenario: Will not fit before the due date
 
@@ -513,16 +598,22 @@ the result SHALL be a single revertible action.
 
 ### Requirement: Release capacity is measured in work
 
-A release's load SHALL be one unit for each open ticket whose span includes it,
-and capacity SHALL be expressed in the same unit. A release SHALL be reported as
-full when its load reaches capacity, and as over when it exceeds it. Capacity
-SHALL NOT be measured by counting decisions.
+A release's load SHALL be the FTE-sprints its open and done tickets spend in it:
+each ticket whose span includes it spends its estimate divided by the number of
+releases it spans. Capacity SHALL be in FTE-sprints, any number above zero: the
+release's own when it has one, otherwise the default in Settings. A release SHALL
+be reported as full when its load reaches capacity, and as over when it exceeds it.
 
 #### Scenario: Load is work, not head count
 
-- WHEN a release is spanned by more open tickets than its capacity
+- WHEN a release is spanned by more work than its capacity
 - THEN it is reported over capacity
-- AND a ticket spanning several releases counts once in each of them
+- AND a ticket spanning several releases spends part of its estimate in each
+
+#### Scenario: Fractions add up
+
+- WHEN two half-FTE-sprint tickets ship in a release of capacity 1
+- THEN the release is reported full
 
 #### Scenario: Full and over are distinct
 
@@ -534,7 +625,7 @@ SHALL NOT be measured by counting decisions.
 #### Scenario: The board shows room
 
 - WHEN the release board is shown
-- THEN each release shows its load in units against its capacity
+- THEN each release shows its load in FTE-sprints against its capacity
 - AND a release with room shows how much room is left
 
 #### Scenario: Exceeding capacity is reported, not blocked
@@ -542,6 +633,17 @@ SHALL NOT be measured by counting decisions.
 - WHEN work is assigned to a release that is already full
 - THEN the assignment is made
 - AND the release is shown as over capacity
+
+#### Scenario: Default capacity
+
+- WHEN a release sets no capacity of its own
+- THEN it holds the default from Settings, which starts at 3 FTE-sprints
+
+#### Scenario: Done work used the capacity
+
+- WHEN a one-FTE-sprint ticket is done in v0.25, whose capacity is 3
+- THEN v0.25 shows a load of 1 of 3
+- AND a ticket declined from v0.25 adds nothing
 
 ### Requirement: Weekly revisits
 
@@ -652,33 +754,6 @@ a removal SHALL be a single revertible action.
 - WHEN a project is renamed to a name already in the list, or to a blank name
 - THEN the rename is refused and nothing changes
 
-### Requirement: The decision log is append-only
-
-A decision SHALL remain in the decision log once it is recorded. Deleting a
-ticket SHALL NOT remove its decisions. Resetting to the demo data SHALL NOT
-remove decisions either, and SHALL give the demo tickets ids that no existing
-ticket or decision uses. Resetting SHALL be recorded in the history like any
-other change, so that it can be reverted.
-
-#### Scenario: A deleted deferral comes back
-
-- WHEN a deferred ticket is deleted and the deletion is reverted
-- THEN its revisit date is still known
-- AND it returns to Fill out on that day
-
-#### Scenario: Reset can be undone
-
-- WHEN the register is reset to the demo data
-- THEN the reset appears in the history
-- AND reverting it restores the tickets and settings from before it
-- AND no demo ticket reuses an existing ticket's id
-
-#### Scenario: Reset is out of the way
-
-- WHEN the application is open on any tab
-- THEN the header offers no reset
-- AND reset is offered on the History tab, saying that it can be reverted
-
 ### Requirement: The register file is written safely
 
 The file endpoint SHALL replace the register file in a single step, so that a
@@ -725,7 +800,9 @@ afterwards.
 
 Browser storage, the file endpoint, and a file the user picks SHALL all be read by
 the same parse, validate, and migrate steps. A register that does not pass them
-SHALL be refused whole and SHALL NOT replace the current state.
+SHALL be refused whole and SHALL NOT replace the current state. Validation SHALL
+cover every ticket, decision, release, setting and history entry a screen reads.
+The file endpoint SHALL refuse to write a register those steps would refuse.
 
 #### Scenario: A file that is not a register
 
@@ -733,6 +810,18 @@ SHALL be refused whole and SHALL NOT replace the current state.
   version
 - THEN the application says it cannot read it
 - AND the current register is unchanged
+
+#### Scenario: Unreadable browser storage
+
+- WHEN browser storage holds a register that does not pass
+- THEN it is set aside before anything overwrites it
+- AND if it cannot be set aside it is left as it is, and the application says
+  no change is kept in this browser
+
+#### Scenario: A malformed decision or release
+
+- WHEN a register's decision lacks its projects, or a release date is not text
+- THEN every load path refuses it whole, and the file endpoint will not write it
 
 ### Requirement: Dates are local
 
@@ -819,10 +908,11 @@ splitting the durable record across several files.
 
 ### Requirement: One planning workflow
 
-The application SHALL offer one Plan page with three steps, in order: Fill out,
-Schedule and Check. Each step SHALL be a queue that empties as its work is done.
-The Plan page SHALL replace the separate triage, review and release-board
-screens. The header SHALL count what each step holds.
+The application SHALL offer one Plan page with four steps, in order: Fill out,
+Prioritize, Schedule and Check. Fill out, Schedule and Check SHALL each be a
+queue that empties as its work is done. Prioritize SHALL hold unranked work until
+it is ranked or set aside. The Plan page SHALL replace the separate triage, review
+and release-board screens. The header SHALL count what each step holds.
 
 #### Scenario: Five tabs
 
@@ -830,15 +920,20 @@ screens. The header SHALL count what each step holds.
 - THEN the tabs are Plan, Projects, Register, Decisions and History
 - AND Plan opens on the Fill out step
 
+#### Scenario: Four steps
+
+- WHEN the Plan page is open
+- THEN its steps are 1 Fill out, 2 Prioritize, 3 Schedule and 4 Check, in that order
+
 #### Scenario: The header counts the pipeline
 
 - WHEN the application is open on any tab
-- THEN the header states how many tickets are to fill out, to schedule and to
-  check, and how many would still benefit from more detail
+- THEN the header states how many tickets are to fill out, to rank, to schedule and
+  to check, and how many would still benefit from more detail
 
 #### Scenario: Stepping changes nothing
 
-- WHEN a ticket is stepped past in Fill out or Check
+- WHEN a ticket is stepped past in Fill out, Prioritize or Check
 - THEN nothing about it is modified
 - AND only an explicit key or button writes
 
@@ -847,19 +942,22 @@ screens. The header SHALL count what each step holds.
 - WHEN the Plan page is open
 - THEN j and k step through the current queue in every step
 - AND the decision keys (decline, defer, block, take on) work only in Fill out
+- AND the ranking keys work only in Prioritize
 
 ### Requirement: Fill out
 
 The Fill out step SHALL hold every open ticket that is not ready to schedule,
 and every deferred or blocked ticket whose revisit day has come, ahead of the
 rest. Each ticket's missing required fields SHALL be editable on its card.
-Completing them SHALL accept the ticket and move it to Schedule.
+Completing them SHALL accept the ticket and move it to Prioritize. A ticket SHALL
+also be closable from its card as already complete, with no reason or revisit
+day to give.
 
 #### Scenario: Editing in place
 
 - WHEN a ticket in Fill out is missing its estimate
 - THEN the estimate can be entered on the card itself
-- AND once every required field is set the ticket leaves Fill out for Schedule
+- AND once every required field is set the ticket leaves Fill out for Prioritize
 - AND an accept is recorded in the decision log
 
 #### Scenario: Deciding not to schedule
@@ -879,6 +977,14 @@ Completing them SHALL accept the ticket and move it to Schedule.
 - WHEN a decision made in Fill out needs undoing
 - THEN it is reverted from History, like any other change
 - AND there is no separate undo key
+
+#### Scenario: Already complete
+
+- WHEN a ticket in Fill out is marked already complete
+- THEN it closes as done with today's date, at once, with no prompt
+- AND it keeps no release
+- AND a done decision is recorded with the reason "already complete"
+- AND it leaves Fill out
 
 ### Requirement: Ready to schedule
 
@@ -918,16 +1024,28 @@ answered. A default SHALL NOT stand in for a decision.
 
 ### Requirement: Work spans releases
 
-A ticket SHALL store the release it ships in. It SHALL occupy as many releases as
-its estimate, ending at that one, counted in ship-date order with undated
-releases after dated ones. It SHALL cost one unit of capacity in each release it
-spans.
+A ticket SHALL store the release it ships in. It SHALL occupy its estimate
+rounded up to whole releases (at least one), ending at that one, counted in
+ship-date order with undated releases after dated ones. One person is assumed, so
+the estimate is also the calendar time. It SHALL spend its estimate evenly across
+the releases it spans.
 
 #### Scenario: A two-sprint ticket
 
-- WHEN a ticket estimated at two sprints ships in v0.24
+- WHEN a ticket estimated at two FTE-sprints ships in v0.24
 - THEN it occupies v0.23 and v0.24
-- AND it costs one unit in each
+- AND it spends one FTE-sprint in each
+
+#### Scenario: Part of a sprint
+
+- WHEN a ticket estimated at half an FTE-sprint ships in v0.24
+- THEN it occupies v0.24 only
+- AND it spends half an FTE-sprint there
+
+#### Scenario: A fraction rounds up the span
+
+- WHEN a ticket estimated at 2.5 FTE-sprints ships in v0.25
+- THEN it occupies v0.23, v0.24 and v0.25
 
 #### Scenario: Shown in every column it spans
 
@@ -947,7 +1065,8 @@ Once a release has shipped, every open ticket that ships in it SHALL come up in
 the Check step with no choice pre-selected. Each SHALL need an explicit choice:
 done, carry over to the next release, or back to the backlog. Applying the
 choices SHALL be one revertible action. Tickets left undecided SHALL stay in
-Check.
+Check. Work closed as done in a release SHALL stay listed on that release's
+column, read-only, as the record of what it shipped.
 
 #### Scenario: Nothing is pre-selected
 
@@ -973,6 +1092,12 @@ Check.
 
 - WHEN a shipped release has no later release to carry over into
 - THEN carrying over is not offered, and the reason is stated
+
+#### Scenario: Shipped work stays on its release
+
+- WHEN a ticket is marked done at close-out of v0.25
+- THEN it is still listed on the v0.25 column, marked done, with the count of done work
+- AND its effort still counts toward v0.25's load, and it cannot be moved from there
 
 ### Requirement: The current release is derived
 
@@ -1073,7 +1198,7 @@ due, ships after its due date, or starts too late.
 
 Whenever an edit answers a ticket's last missing required field, from any screen,
 an accept SHALL be recorded in the decision log and the ticket SHALL move to
-Schedule.
+Prioritize, or to Schedule if it was already ranked.
 
 #### Scenario: Ready from the project table
 
@@ -1170,3 +1295,657 @@ state what limited it whenever it places fewer tickets than it considered.
 - WHEN every release that has not shipped is frozen
 - THEN auto-optimize proposes nothing
 - AND it names the frozen releases as the reason
+
+### Requirement: Complete work with no release is shown
+
+The Schedule board SHALL show, after the releases, every ticket that is done
+without being in a release, newest first. The column SHALL always be shown, so
+there is somewhere to drop work. Dropping an open card on it SHALL close that
+ticket as already complete and take it out of any release. Its own cards SHALL
+NOT be dragged out: closed work is reopened from History.
+
+#### Scenario: Marked already complete
+
+- WHEN a ticket in no release is marked already complete
+- THEN it appears in the Complete, no release column on Schedule
+
+#### Scenario: Shipped work stays out
+
+- WHEN a ticket is marked done at release close-out
+- THEN it does not appear in the Complete, no release column
+
+#### Scenario: Nothing complete
+
+- WHEN no ticket is done without a release
+- THEN the column is shown empty, ready to drop on
+
+#### Scenario: Dropped on the column
+
+- WHEN an open card is dropped on the Complete, no release column
+- THEN that ticket is closed as already complete
+- AND if it was in a release, it leaves it
+
+### Requirement: Cards link to their external ticket
+
+Every ticket card on the Schedule board that has an external link SHALL show it,
+labelled as the External ticket link requirement derives, opening in a new tab.
+Following it SHALL NOT open the editor or start a drag.
+
+#### Scenario: Following the link
+
+- WHEN a card's external ticket link is clicked
+- THEN the external ticket opens in a new tab
+- AND the ticket editor does not open
+
+### Requirement: Fill out offers project and summary
+
+A Fill out card SHALL offer a project picker when its ticket had no project, and
+a summary field when it had no summary. Setting either SHALL be recorded in
+History, and SHALL NOT make a ticket ready or hold one back.
+
+#### Scenario: Setting a project on the card
+
+- WHEN a ticket in Fill out has no project
+- THEN projects can be attached on the card from the controlled list
+- AND more than one can be attached before the card moves on
+
+#### Scenario: Setting a summary on the card
+
+- WHEN a ticket in Fill out has no summary and one is written on the card
+- THEN the ticket carries the summary, trimmed
+- AND the ticket stays in Fill out until its required fields are set
+
+#### Scenario: Nothing to offer
+
+- WHEN a ticket in Fill out has a project and a summary
+- THEN neither field is offered on the card
+
+### Requirement: Tickets with no project have their own section
+
+The Projects page SHALL list a No project entry, apart from the projects, with
+its open and critical counts. Selecting it SHALL show the open tickets that
+belong to no project, in the same table as a project. It SHALL NOT be a project:
+it SHALL NOT be offered to attach, rename or remove.
+
+#### Scenario: Finding unassigned work
+
+- WHEN a ticket has no project
+- THEN it is shown under No project on the Projects page
+
+#### Scenario: Not a project
+
+- WHEN No project is selected
+- THEN it offers no rename and no remove
+- AND it is not in the project list or offered by the project picker
+
+#### Scenario: Everything assigned
+
+- WHEN every open ticket has a project and No project is selected
+- THEN it says that every open ticket belongs to a project
+
+### Requirement: Prioritize holds ready work in a rough sort
+
+The Prioritize step SHALL hold every ready, open, unscheduled ticket. Unranked
+tickets SHALL be listed in a rough order the user chooses: by priority by default
+(largest estimate first within each priority), or largest estimate first,
+cross-functional (most projects touched first), draft score or due date. They
+SHALL stay in the step until ranked or set aside.
+
+#### Scenario: Biggest efforts first
+
+- WHEN unranked work is shown sorted biggest first
+- THEN the ticket with the largest estimate is listed first
+
+#### Scenario: Priority by default
+
+- WHEN unranked work is first shown
+- THEN it is sorted by priority, so bug fixes lead, then critical work
+
+#### Scenario: Cross-functional first
+
+- WHEN unranked work is shown sorted cross-functional
+- THEN the ticket touching the most distinct projects is listed first, ties by priority then draft score
+
+#### Scenario: Unranked work stays
+
+- WHEN unranked work is neither ranked nor set aside
+- THEN it stays in Prioritize, however long it waits
+
+#### Scenario: Setting aside from Prioritize
+
+- WHEN an unranked ticket is deferred or marked already complete in Prioritize
+- THEN the decision is recorded as in Fill out, and the ticket leaves Prioritize
+
+### Requirement: Prioritize ranks ready work by hand
+
+Ranked tickets SHALL be listed in one order, most important first, set by
+dragging, by buttons, or by keys. Only ranked tickets SHALL be offered on the
+Schedule board. Each ranking change SHALL be one revertible action.
+
+#### Scenario: Ranking by dragging
+
+- WHEN an unranked ticket is dragged onto a place in the ranking
+- THEN it is ranked at that place, and the tickets below it move down one
+- AND it is offered on the Schedule board in that order
+
+#### Scenario: Reordering
+
+- WHEN a ranked ticket is dragged to a new place, or moved up or down
+- THEN the ranking reflects the new order with no gaps
+- AND an unchanged position records nothing
+
+#### Scenario: Without a pointer
+
+- WHEN a ticket is highlighted in Prioritize
+- THEN keys rank it, move it to the top, up or down, or unrank it
+
+#### Scenario: Unranking
+
+- WHEN a ranked ticket is unranked
+- THEN it returns to the unranked list and leaves the Schedule board
+
+#### Scenario: A scheduled ticket keeps its place
+
+- WHEN a ranked ticket is placed in a release and later sent back
+- THEN it returns to the ranking at the place it had among the work still ranked
+
+### Requirement: Prioritize shows where room runs out
+
+Prioritize SHALL state how much effort the ranking asks for and how much room the
+releases that can still take scope have free, in FTE-sprints. When the ranking
+asks for more than that room, a line SHALL mark the first ranked ticket that would
+not fit.
+
+#### Scenario: The line
+
+- WHEN the ranked work asks for more FTE-sprints than the open releases have free
+- THEN a line is shown above the first ranked ticket that would not fit
+
+#### Scenario: Everything fits
+
+- WHEN the ranked work fits in the free room
+- THEN no line is shown
+
+#### Scenario: Only open releases count
+
+- WHEN every release has shipped or frozen
+- THEN no room is counted
+
+### Requirement: Prioritize filters by type
+
+Prioritize SHALL offer a filter by ticket type (Front-end, Back-end, Driver,
+Server, Hardware), allowing several types at once, with each type's count shown. The filter
+SHALL narrow both the ranked and the unranked lists and SHALL state how many
+tickets it hides. Filtering SHALL NOT change the ranking: there is one ranking
+across every type, and each shown ticket SHALL show its place in it.
+
+#### Scenario: One type
+
+- WHEN Driver is chosen
+- THEN only Driver tickets are listed, ranked and unranked
+- AND the number of tickets hidden is stated
+
+#### Scenario: Several types
+
+- WHEN Driver and Server are both chosen
+- THEN tickets of either type are listed
+
+#### Scenario: Hardware work
+
+- WHEN Hardware is chosen
+- THEN only Hardware tickets are listed, and its count is shown beside it
+
+#### Scenario: The ranking is shared
+
+- WHEN the ranking is filtered to one type
+- THEN each ticket shows its rank in the whole ranking, not in the filtered list
+
+#### Scenario: Reordering under a filter
+
+- WHEN a ticket is moved up or down while a filter is on
+- THEN it moves past the next shown ticket
+- AND tickets hidden by the filter keep their order
+
+#### Scenario: The room line is for all types
+
+- WHEN a filter is on and room runs out partway down the ranking
+- THEN the line is drawn above the first shown ticket at or past that point
+
+### Requirement: Fill out and Schedule filter by type
+
+Fill out and Schedule SHALL offer the same type filter as Prioritize. It SHALL be
+one choice shared by the three steps, kept when moving between them, so work can
+be taken type by type through the whole workflow. Check SHALL NOT be filtered.
+The type and project filters SHALL each be one compact menu beside the step tabs,
+showing the current choice, with a way to reset both.
+
+#### Scenario: Vetting one type
+
+- WHEN Driver is chosen in Fill out
+- THEN Fill out steps only through Driver tickets, and says how many others it hides
+
+#### Scenario: Work not typed yet
+
+- WHEN Fill out holds tickets with no type
+- THEN "no type" is offered as a choice, and lists only those tickets
+
+#### Scenario: Nothing of that type
+
+- WHEN the chosen type has nothing to fill out
+- THEN Fill out says so, and how many tickets the filter hides
+
+#### Scenario: The choice carries over
+
+- WHEN a type is chosen in one step and another step is opened
+- THEN the same type is chosen there
+
+#### Scenario: Schedule filters only what waits
+
+- WHEN a type is chosen in Schedule
+- THEN only the ready column is narrowed
+- AND every release still shows all its work, since capacity is shared by every type
+
+#### Scenario: Check is whole
+
+- WHEN Check is opened
+- THEN no type filter is offered
+
+#### Scenario: Compact menus
+
+- WHEN no filter is chosen
+- THEN Type and Project each show as one closed menu reading "all"
+- WHEN Driver and Server are chosen
+- THEN the Type menu reads "Driver +1", and one reset clears both menus
+
+### Requirement: Bug fix outranks Critical
+
+The priorities SHALL be, from most to least important: Bug fix, Critical, Should,
+Nice-to-have. Bug fix is for something already shipped that is broken. It SHALL
+sort first wherever work is ordered by priority, and SHALL carry its own draft-score
+weight, editable in Settings and above Critical's by default.
+
+#### Scenario: It sorts first
+
+- WHEN work is sorted by priority
+- THEN Bug fix tickets come before Critical ones
+
+#### Scenario: Its own weight
+
+- WHEN two tickets differ only in being Bug fix and Critical
+- THEN the Bug fix scores higher, by the difference between the two weights
+
+#### Scenario: Highlighted as urgent
+
+- WHEN a Bug fix ticket is listed
+- THEN it is highlighted as Critical work is, and counted with it as urgent on Projects
+
+### Requirement: A ticket is named by its Revel ticket
+
+A ticket SHALL be shown and recorded by its Revel key (such as CUST-9001) once its
+link is a Revel ticket, and by its app id (such as TKT-90) otherwise. A TKT name
+SHALL mean the ask has no Revel ticket yet and one still needs filing. The app id
+SHALL stay the ticket's identity, so naming never changes what History or the
+decision log refer to.
+
+#### Scenario: Named by its key
+
+- WHEN a ticket's link is a Revel ticket CUST-9001
+- THEN it is shown as CUST-9001 on every screen, and new History entries and decisions name it so
+
+#### Scenario: Still needs a Revel ticket
+
+- WHEN a ticket has no Revel link
+- THEN it is shown as TKT-## and can be listed with every other open ask that still needs one
+
+#### Scenario: Gaining a ticket
+
+- WHEN a TKT ticket is given its Revel link
+- THEN it is shown by the CUST key from then on, and stays the same ticket
+
+### Requirement: The register sorts by project reach
+
+The Register SHALL sort by the number of distinct projects a ticket touches, widest
+first, when its Projects column is chosen.
+
+#### Scenario: Widest first
+
+- WHEN the Register is sorted by Projects
+- THEN the ticket touching the most projects is listed first
+
+### Requirement: Already complete from anywhere
+
+An open ticket SHALL be closable as already complete from Fill out, Prioritize,
+each Schedule card and the ticket editor, at once and with no reason to give. It
+SHALL close as done with today's date where it is: in its release, listed there as
+done with its effort counted, or in the Complete, no release column if it has
+none. The editor SHALL also offer to close it in a chosen release, or in none. The
+done decision SHALL record "already complete" and the release it closed in.
+
+#### Scenario: From a release
+
+- WHEN a ticket planned in v0.24 is marked already complete on Schedule
+- THEN it stays on v0.24, marked done, and v0.24 still counts its effort
+- AND it does not appear in the Complete, no release column
+- AND the decision summary says it was already complete in v0.24, not that it shipped there
+
+#### Scenario: From the editor
+
+- WHEN an open ticket is marked already complete in the ticket editor
+- THEN it closes at once, and the editor shows it closed
+
+#### Scenario: Already closed
+
+- WHEN a closed ticket is marked already complete
+- THEN nothing changes and nothing is recorded
+
+#### Scenario: With no release
+
+- WHEN a ticket in no release is marked already complete
+- THEN it appears in the Complete, no release column
+
+#### Scenario: Finished in a release while deferred
+
+- WHEN a deferred ticket is opened from the Register, v0.24 is chosen beside
+  "already complete", and it is pressed
+- THEN the ticket is done in v0.24, listed on its column, and v0.24 counts its effort
+- AND History names it "already complete CUST-9007 in v0.24"
+
+#### Scenario: The choice starts where the ticket is
+
+- WHEN a ticket in v0.24 is opened in the editor
+- THEN v0.24 is the release offered for closing it
+- WHEN a ticket in no release is opened
+- THEN no release is offered
+
+### Requirement: The ticket editor moves work between releases
+
+The ticket editor SHALL show which release a ticket ships in and, for planned
+work (new or committed), offer to move it to any release or back to not
+scheduled. A move SHALL act at once, recorded in History like a drag on the
+board, and SHALL be kept when the ticket is saved: saving writes only the fields
+a person edits, never the release, state or other background metadata. Set-aside
+work SHALL NOT be moved here, since it returns through Fill out; closed work
+SHALL show as closed.
+
+#### Scenario: Moving in the editor
+
+- WHEN the release is changed in the ticket editor
+- THEN the ticket moves at once, before the editor is saved or closed
+- AND saving the editor afterwards keeps the move
+
+#### Scenario: Set-aside work
+
+- WHEN a deferred or blocked ticket is opened in the editor
+- THEN no release choice is offered, but it can still be marked already complete
+
+### Requirement: Plan filters by project
+
+Fill out, Prioritize and Schedule SHALL offer a filter by project, alongside the
+type filter: one project, every project, or the work on none. It SHALL be one
+choice shared by the three steps and combined with the type choice. It SHALL
+offer only projects with work in the step, with counts. Like the type filter, it
+SHALL NOT change the ranking or be offered on Check.
+
+#### Scenario: One project
+
+- WHEN Atlas is chosen
+- THEN only tickets on Atlas are listed, including those also on other projects
+- AND the number of tickets hidden is stated
+
+#### Scenario: Counts follow the type
+
+- WHEN Driver is chosen as the type
+- THEN each project's count is of its Driver tickets
+
+#### Scenario: Schedule filters only what waits
+
+- WHEN a project is chosen in Schedule
+- THEN only the ready column is narrowed
+
+#### Scenario: With a type
+
+- WHEN Driver and Atlas are both chosen
+- THEN only Driver tickets on Atlas are listed
+
+#### Scenario: Work on no project
+
+- WHEN "no project" is chosen
+- THEN only tickets with no project are listed
+
+#### Scenario: Kept between steps
+
+- WHEN a project is chosen in one step and another step is opened
+- THEN the same project is chosen there
+
+### Requirement: Each release can set its own capacity
+
+A release SHALL be able to set its own capacity in FTE-sprints, in its release
+editor, for when it has more or fewer people than usual. Clearing it SHALL
+return the release to the default, and a release with no capacity of its own
+SHALL follow later changes to the default. The capacity SHALL be used everywhere
+capacity is: the board, Check, Prioritize's room line and auto-optimize.
+
+#### Scenario: One release differs
+
+- WHEN v0.24 is given a capacity of 5.5 and the default is 3
+- THEN v0.24 is measured against 5.5, and every other release against 3
+
+#### Scenario: Back to the default
+
+- WHEN a release's own capacity is cleared
+- THEN it is measured against the default again
+
+#### Scenario: Auto-optimize respects it
+
+- WHEN one release holds 2 and the next only 1
+- THEN auto-optimize places two FTE-sprints in the first and one in the next
+
+#### Scenario: Not a valid capacity
+
+- WHEN a release's capacity is set to zero or less
+- THEN it cannot be saved
+
+### Requirement: Decisions outlive their tickets
+
+A decision SHALL remain in the decision log once it is recorded. Deleting a
+ticket SHALL NOT remove its decisions. Restoring a backup SHALL replace the
+decision log with the backup's, and SHALL NOT reuse a ticket or decision id. The
+application SHALL offer no way to replace the register with demo data.
+
+#### Scenario: A deleted deferral comes back
+
+- WHEN a deferred ticket is deleted and the deletion is reverted
+- THEN its revisit date is still known
+- AND it returns to Fill out on that day
+
+#### Scenario: No reset
+
+- WHEN the application is open on any tab
+- THEN no control replaces the register with demo data
+
+### Requirement: Restoring a backup replaces the whole register
+
+Once confirmed, the History tab SHALL replace the whole register (tickets, releases,
+settings, decisions, history) with a Full backup the user picks. It SHALL first keep
+the replaced register as a file, beside the register file or as a download. With the
+file endpoint it SHALL show the restore only once written. It SHALL refuse, changing
+nothing, an unreadable file, an empty or identical backup, and a restore while the
+file is read, in conflict, or not yet saved.
+
+#### Scenario: Restoring
+
+- WHEN the user picks a Full backup and confirms
+- THEN its tickets, releases, settings, decisions and history replace the register's
+- AND the application says where the replaced register was kept
+
+#### Scenario: A deferred ticket keeps its revisit day
+
+- WHEN a backup holds a deferral, and the replaced register deferred the same
+  ticket to a later day
+- THEN after the restore the ticket returns on the backup's day
+
+#### Scenario: Shown only once saved
+
+- WHEN the file endpoint is in use and the restore's write has not landed
+- THEN the screen still shows the register as it was
+- AND a refused write changes nothing and keeps no copy
+
+#### Scenario: Nothing is edited meanwhile
+
+- WHEN a restore's write is in flight
+- THEN the application offers no control that changes the register
+- AND closing the tab does not send the replaced register
+
+#### Scenario: Unsaved work
+
+- WHEN this tab has a change not yet written to the register file
+- THEN the restore is refused, and the change is saved as usual
+
+#### Scenario: The report is not a backup
+
+- WHEN the user picks the JSON report
+- THEN the application says it cannot load it, asks nothing, and changes nothing
+
+### Requirement: A file replaced on purpose is kept
+
+When the user confirms replacing the register file from the History tab, because
+of a conflict or a file that cannot be read, the file endpoint SHALL keep the
+file as it was beside the register before writing.
+
+#### Scenario: Overwriting after a conflict
+
+- WHEN another tab has changed the file and the user chooses Save to file
+- THEN this tab's copy is written
+- AND the other tab's copy is kept beside it, and the application says where
+
+### Requirement: A revert applies only what a load would read
+
+History SHALL refuse to revert through an entry whose tickets or settings no load
+path would read, changing nothing.
+
+#### Scenario: A damaged entry
+
+- WHEN a history entry holds a ticket with an estimate the app does not offer
+- THEN the revert is refused and the register is unchanged
+
+### Requirement: A proposal is checked again when applied
+
+Applying a proposal SHALL work it out again against the register and today's date.
+If its moves differ, the new proposal SHALL be shown and nothing moved. Work
+SHALL NOT be moved into a release that does not exist.
+
+#### Scenario: The register changed since the preview
+
+- WHEN a release in the proposal is removed and Apply is pressed
+- THEN nothing moves and the new proposal is shown
+
+### Requirement: Loads are rounded once
+
+The board, auto-optimize and the room line SHALL add effort unrounded and compare
+it rounded to two places. A span cut short by the first release SHALL spend the
+whole estimate, evenly, in the releases it has.
+
+#### Scenario: Fractions near capacity
+
+- WHEN work is proposed for releases it would fill just past capacity
+- THEN it is not placed there
+
+#### Scenario: Too long for the board
+
+- WHEN a three-sprint ticket is placed in the earliest release
+- THEN that release's load includes all three FTE-sprints
+
+### Requirement: The ranking has no gaps
+
+Closing or deleting ranked work SHALL renumber the open ranked work from 1 in the
+same History entry, without counting as work on those tickets. Putting a ticket
+where it already is SHALL change nothing.
+
+#### Scenario: Ranked work is closed
+
+- WHEN the second of three ranked tickets is declined
+- THEN the others are ranked 1 and 2
+
+### Requirement: The editor moves like the board
+
+Closing as already complete from the editor SHALL default to the release the
+ticket is in now. Moving into a frozen release there SHALL show the same notice
+as the board.
+
+#### Scenario: Move, then close
+
+- WHEN a ticket's release is changed in the editor and it is then closed
+- THEN it is closed in the new release
+
+### Requirement: A revert restores the revisit date
+
+When a revert undoes a later deferral or block of work that stays set aside, the
+earlier one SHALL be logged again so its revisit date applies. Summaries SHALL
+NOT count it as another decision.
+
+#### Scenario: Undoing a second deferral
+
+- WHEN a ticket is deferred twice and the second is reverted
+- THEN it comes back on the first revisit date
+
+### Requirement: Only a portal link names a ticket
+
+A ticket SHALL be named by a CUST key only when its own link is an Atlassian
+portal or issue link ending in that key. Other links SHALL be stored as typed.
+
+#### Scenario: Another site
+
+- WHEN the link is another site's page ending in a CUST key
+- THEN it is kept whole and the ticket still needs a CUST ticket
+
+### Requirement: The register is served only through its endpoint, to a known host
+
+The endpoint SHALL answer only a request addressed to localhost, an IP address, the
+configured listen address or a configured allowed host name, and SHALL refuse a
+body over 20 MB. The dev server SHALL NOT serve the register file or its copies.
+
+#### Scenario: Another site's name
+
+- WHEN a request arrives for a host name that is none of these
+- THEN nothing is read or written
+
+#### Scenario: The file by its path
+
+- WHEN the register file is asked for by path from the dev server
+- THEN it is refused
+
+#### Scenario: A server opened by its name
+
+- WHEN that name is configured as an allowed host
+- THEN the app loads and saves under it
+
+### Requirement: Ticket text cannot run
+
+Only a web address SHALL be shown as a link. A CSV cell of text that a spreadsheet
+would read as a formula SHALL be written so that it stays text.
+
+#### Scenario: A script address
+
+- WHEN a link field holds a javascript: address
+- THEN it is shown as text
+
+#### Scenario: A formula
+
+- WHEN a ticket name starts with an equals sign and the CSV is exported
+- THEN the cell opens as text
+
+### Requirement: What was shown is what is acted on
+
+History SHALL record a change that only adds to the decision log. Screens that
+depend on today's date SHALL follow it while open. Applying a proposal whose
+moves, reasons or warnings have changed SHALL show the new one instead.
+
+#### Scenario: Deferred again on the revisit day
+
+- WHEN a ticket is deferred again and no ticket field changes
+- THEN History has an entry for it, and reverting brings back the earlier date
+
+#### Scenario: A warning appears
+
+- WHEN a proposed move gains a warning before Apply
+- THEN nothing moves and the new proposal is shown

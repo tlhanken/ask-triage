@@ -14,20 +14,27 @@ export const mk = (over: Partial<Ticket>): Ticket => ({
   id: 1, name: "x", summary: "s", projects: ["Atlas"], externalUrl: null,
   dueDate: null, noHardDate: false, estimate: 2, priority: "Should", type: null, stakeholders: ["S"], notes: "",
   state: "New", opened: null, sprint: null, planned: null, carryovers: 0,
-  lastTouched: null, closed: null,
+  lastTouched: null, closed: null, rank: null,
   ...over,
 });
 
 /** The seed, filled out: every ticket given a type, a priority, the estimate given
- *  here, and an explicit "no hard date" where it has no date. So all of it is ready. */
+ *  here, and an explicit "no hard date" where it has no date. So all of it is ready,
+ *  and ranked in seed order, so it is all waiting in Schedule. */
 export const readyStore = (estimate = 1): Store => {
   const s = freshStore();
   return {
     ...s,
-    tickets: s.tickets.map((t) => ({
-      ...t, estimate, type: t.type ?? "Back-end", priority: t.priority ?? "Should", noHardDate: !t.dueDate,
+    tickets: s.tickets.map((t, i) => ({
+      ...t, estimate, type: t.type ?? "Back-end", priority: t.priority ?? "Should", noHardDate: !t.dueDate, rank: i + 1,
     })),
   };
+};
+
+/** As readyStore, but nothing ranked yet: all of it waiting in Prioritize. */
+export const unrankedStore = (estimate = 1): Store => {
+  const s = readyStore(estimate);
+  return { ...s, tickets: s.tickets.map((t) => ({ ...t, rank: null })) };
 };
 
 /**

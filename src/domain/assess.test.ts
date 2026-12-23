@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { computeFlags, derive, isReady, missingRequired, nudges, queueHealth, scoreTicket } from "./assess";
-import { DEFAULT_SETTINGS, externalLabel, type Ticket } from "./schema";
+import { DEFAULT_SETTINGS, estimateLabel, externalLabel, type Ticket } from "./schema";
 import { editTicket } from "./decisions";
-import { fillOutQueue, scheduleQueue } from "./pipeline";
+import { fillOutQueue, prioritizeQueue, scheduleQueue } from "./pipeline";
 import { blankTicket, freshStore, updateTicket } from "./store";
 import { NOW, freezeClock, mk } from "./test-fixtures";
 
@@ -45,6 +45,13 @@ describe("derivation matches the spreadsheet", () => {
   it("UNPLANNED fires for a critical with no sprint", () => {
     expect(computeFlags(mk({ priority: "Critical", sprint: null }), DEFAULT_SETTINGS, NOW))
       .toContain("UNPLANNED");
+  });
+
+  it("a bug fix is urgent too: UNPLANNED with no release, and it outscores the same critical", () => {
+    expect(computeFlags(mk({ priority: "Bug fix", sprint: null }), DEFAULT_SETTINGS, NOW)).toContain("UNPLANNED");
+    expect(computeFlags(mk({ priority: "Should", sprint: null }), DEFAULT_SETTINGS, NOW)).not.toContain("UNPLANNED");
+    const bug = scoreTicket({ ...caseA, priority: "Bug fix" }, DEFAULT_SETTINGS, NOW);
+    expect(bug - scoreTicket(caseA, DEFAULT_SETTINGS, NOW)).toBe(DEFAULT_SETTINGS.weights.bugFix - DEFAULT_SETTINGS.weights.critical);
   });
 
   it("Little's Law: 200 open at 5/week is a 40-week wait", () => {
@@ -94,7 +101,7 @@ describe("ready to schedule", () => {
     const s = freshStore();
     expect(s.tickets.every((t) => t.estimate === null)).toBe(true);
     expect(fillOutQueue(s, NOW)).toHaveLength(s.tickets.length);
-    expect(scheduleQueue(s, NOW)).toEqual([]);
+    expect(scheduleQueue(s)).toEqual([]);
   });
 
   it("a date and no-hard-date never both hold: the newer answer wins", () => {
@@ -104,13 +111,14 @@ describe("ready to schedule", () => {
     expect(s.tickets[0]).toMatchObject({ noHardDate: false, dueDate: "2026-12-01" });
   });
 
-  it("filling the last required field accepts the ticket and moves it to Schedule", () => {
+  it("filling the last required field accepts the ticket and moves it to Prioritize", () => {
     let s = freshStore();
     const id = s.tickets.find((t) => t.priority !== null && t.type !== null)!.id;
     s = editTicket(s, id, { estimate: 2 }, NOW);
     const t = s.tickets.find((x) => x.id === id)!;
     if (!t.dueDate) s = editTicket(s, id, { noHardDate: true }, NOW);
-    expect(scheduleQueue(s, NOW).map((x) => x.id)).toContain(id);
+    expect(prioritizeQueue(s, "size", NOW).map((x) => x.id)).toContain(id);
+    expect(scheduleQueue(s).map((x) => x.id)).not.toContain(id);   // not until it is ranked
     expect(fillOutQueue(s, NOW).map((x) => x.ticket.id)).not.toContain(id);
     expect(s.decisions.filter((d) => d.action === "Accept").map((d) => d.ticketId)).toEqual([id]);
     // a further edit records no second accept
@@ -118,9 +126,29 @@ describe("ready to schedule", () => {
     expect(s.decisions.filter((d) => d.action === "Accept")).toHaveLength(1);
   });
 
-  it("an estimate is a whole number of sprints", () => {
+  it("an estimate is any number of FTE-sprints above zero", () => {
     expect(missingRequired(filled({ estimate: 0 }))).toEqual(["estimate"]);
-    expect(missingRequired(filled({ estimate: 1.5 }))).toEqual(["estimate"]);
+    expect(missingRequired(filled({ estimate: -1 }))).toEqual(["estimate"]);
+    expect(missingRequired(filled({ estimate: Number.NaN }))).toEqual(["estimate"]);
+    expect(missingRequired(filled({ estimate: 0.5 }))).toEqual([]);
+    expect(missingRequired(filled({ estimate: 1.5 }))).toEqual([]);
     expect(missingRequired(filled({ estimate: 7 }))).toEqual([]);
+  });
+
+  it("small work earns the bonus by effort: in full up to one FTE-sprint, half up to two", () => {
+    const s = freshStore().settings;
+    const base = scoreTicket(filled({ estimate: 3 }), s, NOW);
+    const bonus = s.weights.smallBonus;
+    expect(scoreTicket(filled({ estimate: 0.5 }), s, NOW) - base).toBe(bonus);
+    expect(scoreTicket(filled({ estimate: 1 }), s, NOW) - base).toBe(bonus);
+    expect(scoreTicket(filled({ estimate: 1.5 }), s, NOW) - base).toBe(Math.round(bonus / 2));
+    expect(scoreTicket(filled({ estimate: 2 }), s, NOW) - base).toBe(Math.round(bonus / 2));
+  });
+
+  it("labels effort in FTE-sprints, without float noise", () => {
+    expect(estimateLabel(1)).toBe("1 FTE-sprint");
+    expect(estimateLabel(0.5)).toBe("0.5 FTE-sprints");
+    expect(estimateLabel(0.1 + 0.2)).toBe("0.3 FTE-sprints");
+    expect(estimateLabel(null)).toBe("no estimate");
   });
 });

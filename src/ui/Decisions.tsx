@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { type Store } from "../domain/store";
 import { localStamp } from "../domain/dates";
-import { decisionsToMarkdown, projectsToMarkdown, registerToCsv, stamp, toJson } from "../domain/exporters";
-import { copyText, download } from "./download";
+import { decisionsToMarkdown, projectsToMarkdown } from "../domain/exporters";
+import { copyText } from "./download";
 
 export default function DecisionLog({ store }: { store: Store }) {
   const [msg, setMsg] = useState<string | null>(null);
@@ -18,9 +18,9 @@ export default function DecisionLog({ store }: { store: Store }) {
   };
 
   const copy = async () =>
-    flash((await copyText(md)) ? "Summary copied — paste it to whoever needs it" : "Copy blocked by the browser; use Download instead");
+    flash((await copyText(md)) ? "Summary copied — paste it to whoever needs it" : "Copy blocked by the browser; use Export instead");
 
-  const items = [...store.decisions].reverse();
+  const items = store.decisions.filter((d) => !d.restated).reverse();
 
   return (
     <div>
@@ -29,9 +29,6 @@ export default function DecisionLog({ store }: { store: Store }) {
         <button className={"chip " + (which === "projects" ? "on" : "")} onClick={() => setWhich("projects")}>By project</button>
         <div className="spacer" />
         <button onClick={copy}>Copy summary</button>
-        <button onClick={() => download(`triage-${stamp()}.md`, md, "text/markdown")}>Download .md</button>
-        <button onClick={() => download(`register-${stamp()}.csv`, registerToCsv(store), "text/csv")}>Download .csv</button>
-        <button onClick={() => download(`triage-${stamp()}.json`, toJson(store), "application/json")}>Download .json</button>
         <button onClick={() => window.print()}>Print / save as PDF</button>
       </div>
 

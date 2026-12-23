@@ -26,17 +26,21 @@ describe("planning settings", () => {
 
   it("reads the current values, and the defaults", () => {
     const v = settingValues(freshStore().settings);
-    expect(v.commitTargetPerSprint).toBe(8);
+    expect(v.commitTargetPerSprint).toBe(3);
     expect(v["weights.slippageThreshold"]).toBe(2);
     expect(defaultSettingValues()).toEqual(v);
   });
 
   it("refuses values that are not allowed, and says why", () => {
-    const count = SETTING_FIELDS.find((f) => f.key === "commitTargetPerSprint")!;
+    const capacity = SETTING_FIELDS.find((f) => f.key === "commitTargetPerSprint")!;
+    const count = SETTING_FIELDS.find((f) => f.key === "sprintLengthDays")!;
     const amount = SETTING_FIELDS.find((f) => f.key === "weights.critical")!;
     expect(settingProblem(count, 0)).toMatch(/whole number, 1 or more/);
     expect(settingProblem(count, 2.5)).toMatch(/whole number/);
     expect(settingProblem(count, 3)).toBeNull();
+    // Capacity is FTE-sprints, so a fraction is allowed but zero is not.
+    expect(settingProblem(capacity, 0)).toMatch(/More than 0/);
+    expect(settingProblem(capacity, 2.5)).toBeNull();
     expect(settingProblem(amount, -1)).toMatch(/0 or more/);
     expect(settingProblem(amount, 0)).toBeNull();
     expect(settingProblem(amount, Number.NaN)).toMatch(/number/);

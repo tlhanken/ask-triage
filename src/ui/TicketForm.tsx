@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { label, matchProjects, type ProjectId, type Ticket } from "../domain/schema";
-import { DueField, EstimateField, PriorityField, TypeField } from "./fields";
+import { useState } from "react";
+import { freezeNotice, hasShipped, isFrozen } from "../domain/releases";
+import { isOpen, type ProjectId, type Sprint, type Ticket, ticketLabel } from "../domain/schema";
+import { DueField, EstimateField, PriorityField, ProjectPicker, TypeField } from "./fields";
 
 /**
  * The browser editor, in three tiers.
@@ -14,16 +15,22 @@ import { DueField, EstimateField, PriorityField, TypeField } from "./fields";
 interface Props {
   initial: Omit<Ticket, "id">;
   editingId?: number;
+  /** The ticket as stored now. Release and close act at once, so this, not `initial`, says where it is. */
+  current?: Ticket;
   /** The controlled list, from the store — it is data now, not a compile-time const. */
   projects: readonly string[];
+  sprints?: readonly Sprint[];
   onSave: (draft: Omit<Ticket, "id">, id?: number) => void;
   onAddProject: (name: string) => void;
   onCancel: () => void;
   onDelete?: (id: number) => void;
+  onMove?: (id: number, sprint: string | null) => void;
+  /** Close as already complete in `release` (null: in none). */
+  onComplete?: (id: number, release: string | null) => void;
 }
 
 export default function TicketForm({
-  initial, editingId, projects, onSave, onAddProject, onCancel, onDelete,
+  initial, editingId, current, projects, sprints = [], onSave, onAddProject, onCancel, onDelete, onMove, onComplete,
 }: Props) {
   const [d, setD] = useState<Omit<Ticket, "id">>({
     ...initial,
@@ -37,52 +44,11 @@ export default function TicketForm({
   const set = <K extends keyof Omit<Ticket, "id">>(k: K, v: Omit<Ticket, "id">[K]) =>
     setD((cur) => ({ ...cur, [k]: v }));
 
-  // Projects come from a fixed list, so the input FILTERS the list rather than
-  // inventing entries: type to narrow, pick from the dropdown. The list is
-  // capped and scrolls, and it is the only place suggestions render — chips are
-  // for what is already attached.
-  const [projectQuery, setProjectQuery] = useState("");
-  const [projectsOpen, setProjectsOpen] = useState(false);
-  const [highlight, setHighlight] = useState(-1);          // -1: nothing picked yet
-  const comboRef = useRef<HTMLDivElement>(null);
-
-  const { shown, total, available } = matchProjects(projectQuery, d.projects, projects);
-  const capped = total > shown.length;
-  const at = Math.min(highlight, shown.length - 1);
-
-  useEffect(() => {
-    if (!projectsOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (comboRef.current && !comboRef.current.contains(e.target as Node)) setProjectsOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [projectsOpen]);
-
-  const attachProject = (p: ProjectId) => {
+  const attachProject = (p: ProjectId) =>
     setD((cur) => (cur.projects.includes(p) ? cur : { ...cur, projects: [...cur.projects, p] }));
-    setProjectQuery("");
-    setHighlight(-1);
-    setProjectsOpen(false);
-  };
 
   const detachProject = (p: ProjectId) =>
     setD((cur) => ({ ...cur, projects: cur.projects.filter((x) => x !== p) }));
-
-  /** Add to the controlled list and attach it here in one move. */
-  const createProject = () => {
-    const name = projectQuery.trim();
-    if (!name) return;
-    onAddProject(name);
-    attachProject(name);
-  };
-
-  const projectKeys = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setProjectsOpen(true); setHighlight(Math.min(at + 1, shown.length - 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setHighlight(Math.max(at - 1, 0)); }
-    else if (e.key === "Enter") { if (projectsOpen && shown[at]) { e.preventDefault(); attachProject(shown[at]); } }
-    else if (e.key === "Escape") { if (projectsOpen) { e.preventDefault(); setProjectsOpen(false); } else setProjectQuery(""); }
-  };
 
   const submit = () => {
     const draft: Omit<Ticket, "id"> = {
@@ -102,9 +68,11 @@ export default function TicketForm({
     <div className="modal" role="dialog" aria-label={editingId ? "Edit ticket" : "New ticket"}>
       <div className="sheet">
         <div className="sheet-head">
-          <h2>{editingId ? `Edit ${label(editingId)}` : "New ticket"}</h2>
+          <h2>{editingId ? `Edit ${ticketLabel({ id: editingId, externalUrl: initial.externalUrl })}` : "New ticket"}</h2>
           <button className="dim" onClick={onCancel}>close ✕</button>
         </div>
+
+        {current && <WhereItIs t={current} sprints={sprints} onMove={onMove} onComplete={onComplete} />}
 
         <div className="form">
           <label className="wide">Name
@@ -117,71 +85,18 @@ export default function TicketForm({
                       placeholder="What it is, and why it exists" />
           </label>
 
-          <div className="wide">
-            <div className="flabel">Relevant projects</div>
-            {d.projects.length > 0 && (
-              <div className="chips">
-                {d.projects.map((p) => (
-                  <button key={p} type="button" className="chip on" title="click to remove"
-                          onClick={() => detachProject(p)}>{p} ✕</button>
-                ))}
-              </div>
-            )}
+          <ProjectPicker selected={d.projects} all={projects}
+                         onAttach={attachProject} onDetach={detachProject} onAddProject={onAddProject} />
 
-            <div className="combo" ref={comboRef}>
-              <input className="proj-filter" value={projectQuery}
-                     role="combobox" aria-label="Relevant projects"
-                     aria-expanded={projectsOpen} aria-controls="project-options"
-                     aria-autocomplete="list" autoComplete="off"
-                     onChange={(e) => { setProjectQuery(e.target.value); setProjectsOpen(true); setHighlight(-1); }}
-                     onFocus={() => setProjectsOpen(true)}
-                     onKeyDown={projectKeys}
-                     placeholder={d.projects.length ? "Search projects to add…" : "Search projects…"} />
-
-              {projectsOpen && (
-                <ul className="combo-list" id="project-options" role="listbox">
-                  {shown.map((p, i) => (
-                    <li key={p} role="option" aria-selected={i === at}
-                        className={i === at ? "on" : undefined}
-                        onMouseEnter={() => setHighlight(i)}
-                        onClick={() => attachProject(p)}>
-                      {p}
-                    </li>
-                  ))}
-                  {shown.length === 0 && <li className="dim">no match</li>}
-                </ul>
-              )}
-            </div>
-
-            {total === 0 ? (
-              <div className="small dim">
-                {projectQuery.trim() ? (
-                  <>
-                    No project matches “{projectQuery.trim()}”.{" "}
-                    <button type="button" className="mini" onClick={createProject}>
-                      add “{projectQuery.trim()}” to the list
-                    </button>
-                  </>
-                ) : "Every project already attached"}
-              </div>
-            ) : (
-              <div className="small dim">
-                {capped
-                  ? `showing ${shown.length} of ${total} matches — keep typing to narrow`
-                  : `${total} project${total === 1 ? "" : "s"}${projectQuery.trim() ? "" : ` of ${available} available`}`}
-              </div>
-            )}
-          </div>
-
-          <label className="wide">External ticket link
-            <input value={d.externalUrl ?? ""} onChange={(e) => set("externalUrl", e.target.value)}
-                   placeholder="https://partner.atlassian.net/browse/PX-118" />
+          <label className="wide">External ticket links
+            <textarea rows={2} value={d.externalUrl ?? ""} onChange={(e) => set("externalUrl", e.target.value)}
+                      placeholder="https://partner.atlassian.net/browse/PX-118 (one per line; the first is this ticket's own, more when they are the same issue)" />
           </label>
 
           <DueField dueDate={d.dueDate} noHardDate={d.noHardDate}
                     onChange={(v) => setD((cur) => ({ ...cur, ...v }))} />
 
-          <EstimateField live label="Estimated completion (sprints)" value={d.estimate}
+          <EstimateField live label="Effort (FTE-sprints)" value={d.estimate}
                          onChange={(v) => set("estimate", v)} onValidityChange={setEstimateValid} />
 
           <PriorityField value={d.priority} onChange={(v) => set("priority", v)} />
@@ -208,12 +123,12 @@ export default function TicketForm({
         <details className="tier">
           <summary>Background metadata <span className="dim small">set by the app</span></summary>
           <dl className="meta">
-            <dt>State</dt><dd>{d.state}</dd>
-            <dt>Ships in</dt><dd>{d.sprint ?? "not scheduled"}</dd>
-            <dt>Planned</dt><dd>{d.planned ?? "—"}</dd>
+            <dt>State</dt><dd>{current?.state ?? d.state}</dd>
+            <dt>Ships in</dt><dd>{(current ? current.sprint : d.sprint) ?? "not scheduled"}</dd>
+            <dt>Planned</dt><dd>{(current ? current.planned : d.planned) ?? "—"}</dd>
             <dt>Opened</dt><dd>{d.opened ?? "—"}</dd>
-            <dt>Last touched</dt><dd>{d.lastTouched ?? "—"}</dd>
-            <dt>Closed</dt><dd>{d.closed ?? "—"}</dd>
+            <dt>Last touched</dt><dd>{(current ? current.lastTouched : d.lastTouched) ?? "—"}</dd>
+            <dt>Closed</dt><dd>{(current ? current.closed : d.closed) ?? "—"}</dd>
             <dt>Carried over</dt>
             <dd>{d.carryovers} time{d.carryovers === 1 ? "" : "s"}</dd>
           </dl>
@@ -228,6 +143,70 @@ export default function TicketForm({
           <button className="pick" onClick={submit} disabled={!d.name.trim() || !estimateValid}>Save ticket</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Where the ticket is, with the moves that act at once rather than on Save: these
+ * are decisions, recorded in History and the decision log, not edits to the draft.
+ * Only planned work (new or committed) can be moved between releases here; set-aside
+ * work comes back through Fill out, and closed work through History. Any open
+ * ticket can be closed as already complete, in the release chosen beside it: its
+ * own by default, or another, such as one it was finished in while deferred.
+ */
+function WhereItIs({ t, sprints, onMove, onComplete }: {
+  t: Ticket;
+  sprints: readonly Sprint[];
+  onMove?: (id: number, sprint: string | null) => void;
+  /** Close as already complete in `release` (null: in none). */
+  onComplete?: (id: number, release: string | null) => void;
+}) {
+  // Follows "Ships in" until a release to close in is chosen ("" is no release).
+  const [picked, setDoneIn] = useState<string | null>(null);
+  const doneIn = picked ?? t.sprint ?? "";
+  const [notice, setNotice] = useState<string | null>(null);
+  const move = (name: string | null) => {
+    setNotice(freezeNotice(sprints.find((sp) => sp.name === name)));
+    onMove?.(t.id, name);
+  };
+  if (!isOpen(t)) {
+    return (
+      <div className="status-row small">
+        <span className="chip mini">{t.state === "Done" ? "done" : "won't do"}</span>
+        <span className="dim">
+          {t.closed ? `closed ${t.closed}` : "closed"}{t.sprint ? ` · in ${t.sprint}` : ""} · revert from History to reopen
+        </span>
+      </div>
+    );
+  }
+  const plannable = t.state === "New" || t.state === "Committed";
+  const tag = (sp: Sprint) => (hasShipped(sp) ? " (shipped)" : isFrozen(sp) ? " (frozen)" : "");
+  return (
+    <div className="status-row small">
+      {plannable && onMove ? (
+        <label className="dim">Ships in{" "}
+          <select aria-label="Ships in" value={t.sprint ?? ""} onChange={(e) => move(e.target.value || null)}>
+            <option value="">not scheduled</option>
+            {sprints.map((sp) => <option key={sp.name} value={sp.name}>{sp.name}{tag(sp)}</option>)}
+          </select>
+        </label>
+      ) : (
+        <span className="chip mini">{t.state.toLowerCase()}</span>
+      )}
+      {onComplete && (
+        <span className="complete-in">
+          <button className="mini" onClick={() => onComplete(t.id, doneIn || null)}>already complete</button>
+          <label className="dim">in{" "}
+            <select aria-label="Complete in" value={doneIn} onChange={(e) => setDoneIn(e.target.value)}>
+              <option value="">no release</option>
+              {sprints.map((sp) => <option key={sp.name} value={sp.name}>{sp.name}{tag(sp)}</option>)}
+            </select>
+          </label>
+        </span>
+      )}
+      <span className="dim">acts at once, and can be reverted from History</span>
+      {notice && <span role="status">{notice}</span>}
     </div>
   );
 }

@@ -24,14 +24,14 @@ export interface SettingField {
   unit: string;
   /** What changing it changes. Every setting must drive something. */
   drives: string;
-  /** "count": a whole number of at least 1. "amount": any number of at least 0. */
-  rule: "count" | "amount";
+  /** "count": a whole number of at least 1. "amount": any number of at least 0. "positive": any number above 0. */
+  rule: "count" | "amount" | "positive";
 }
 
 /** Adding a setting: one entry here, plus its default in schema.ts. */
 export const SETTING_FIELDS: SettingField[] = [
-  { key: "commitTargetPerSprint", group: "Planning", label: "Capacity per release", unit: "units", rule: "count",
-    drives: "How much work a release can hold; each ticket costs one unit in every release it spans." },
+  { key: "commitTargetPerSprint", group: "Planning", label: "Capacity per release", unit: "FTE-sprints", rule: "positive",
+    drives: "How much effort a release can hold — roughly the people on it. A ticket spends its estimate evenly across the releases it spans." },
   { key: "sprintLengthDays", group: "Planning", label: "Sprint length", unit: "days", rule: "count",
     drives: "The spacing of dates when releases with no dates are given a cadence." },
   { key: "throughputPerWeek", group: "Planning", label: "Throughput", unit: "tickets a week", rule: "amount",
@@ -46,6 +46,8 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "weights.slippageThreshold", group: "Flags", label: "Slipped after", unit: "carry-overs", rule: "count",
     drives: "Work carried over this many times is flagged SLIPPED." },
 
+  { key: "weights.bugFix", group: "Draft score", label: "Bug fix", unit: "points", rule: "amount",
+    drives: "Added to the draft score of a Bug fix ticket." },
   { key: "weights.critical", group: "Draft score", label: "Critical", unit: "points", rule: "amount",
     drives: "Added to the draft score of a Critical ticket." },
   { key: "weights.should", group: "Draft score", label: "Should", unit: "points", rule: "amount",
@@ -59,7 +61,7 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "weights.perCarryover", group: "Draft score", label: "Carry-over", unit: "points each", rule: "amount",
     drives: "Points for each time the ticket was carried over." },
   { key: "weights.smallBonus", group: "Draft score", label: "Small work", unit: "points", rule: "amount",
-    drives: "Bonus for a one-sprint ticket; half of it for a two-sprint ticket." },
+    drives: "Bonus for work of one FTE-sprint or less; half of it for up to two." },
 ];
 
 /** The editable settings as a flat map, keyed as in SETTING_FIELDS. */
@@ -80,6 +82,7 @@ export const defaultSettingValues = (): SettingValues => settingValues(DEFAULT_S
 export function settingProblem(field: SettingField, value: number): string | null {
   if (!Number.isFinite(value)) return "Needs a number.";
   if (field.rule === "count") return Number.isInteger(value) && value >= 1 ? null : "A whole number, 1 or more.";
+  if (field.rule === "positive") return value > 0 ? null : "More than 0.";
   return value >= 0 ? null : "0 or more.";
 }
 

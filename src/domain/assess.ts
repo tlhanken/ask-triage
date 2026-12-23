@@ -4,7 +4,7 @@
  */
 import { daysSince, daysUntil } from "./dates";
 import { findSprint, shipsLate, spanOf, startsTooLate } from "./releases";
-import { estimateLabel, type Flag, isEstimate, isOpen, type Settings, type Ticket } from "./schema";
+import { estimateLabel, type Flag, isEstimate, isOpen, isUrgent, type Priority, type Settings, type Ticket } from "./schema";
 
 export interface DerivedTicket extends Ticket {
   score: number;
@@ -23,7 +23,7 @@ export function computeFlags(t: Ticket, s: Settings, now = new Date()): Flag[] {
   const age = daysSince(t.opened, now);
   const toDue = daysUntil(t.dueDate, now);
 
-  if (live && t.priority === "Critical" && !t.sprint) out.push("UNPLANNED");
+  if (live && isUrgent(t.priority) && !t.sprint) out.push("UNPLANNED");
   if (live && toDue !== null && toDue <= s.weights.dueRiskDays) out.push("DATE-RISK");
   if (live && t.carryovers >= s.weights.slippageThreshold) out.push("SLIPPED");
   if (live && t.lastTouched && daysSince(t.lastTouched, now)! > s.weights.staleDays) out.push("STALE");
@@ -44,7 +44,7 @@ export interface Alert {
 
 /** The consequence of each contradiction flag, for Check to show. */
 const FLAG_WHY: Record<Flag, { what: string; why: (s: Settings) => string }> = {
-  UNPLANNED: { what: "Unplanned", why: () => "Marked critical, but committed to no release." },
+  UNPLANNED: { what: "Unplanned", why: () => "Marked a bug fix or critical, but committed to no release." },
   "DATE-RISK": { what: "Date risk", why: (s) => `Due within ${s.weights.dueRiskDays} days.` },
   SLIPPED: { what: "Slipped", why: (s) => `Carried over ${s.weights.slippageThreshold} times already.` },
   STALE: { what: "Stale", why: (s) => `Untouched for over ${s.weights.staleDays} days.` },
@@ -59,8 +59,8 @@ export type RequiredField = (typeof REQUIRED_FIELDS)[number];
 /** Why each required field matters: shown on the Fill out card. */
 export const REQUIRED_WHY: Record<RequiredField, { what: string; why: string }> = {
   priority: { what: "Priority", why: "Nothing to rank it by, so auto-optimize cannot order it." },
-  type: { what: "Type", why: "Not marked Front-end / Back-end / Driver / Server, so per-team capacity cannot count it." },
-  estimate: { what: "Estimate", why: "No length in sprints, so it cannot be given a span or checked against capacity." },
+  type: { what: "Type", why: "Not marked Front-end / Back-end / Driver / Server / Hardware, so per-team capacity cannot count it." },
+  estimate: { what: "Estimate", why: "No effort in FTE-sprints, so it cannot be given a span or checked against capacity." },
   dueDate: { what: "Due date", why: "No date and no explicit \"no hard date\", so no release can be judged as in time." },
 };
 
@@ -132,14 +132,16 @@ export function riskAlerts(t: Ticket, s: Settings, now = new Date()): Alert[] {
 /** Draft priority score. A proposal the human overrides, never the verdict. */
 export function scoreTicket(t: Ticket, s: Settings, now = new Date()): number {
   const w = s.weights;
-  let n = t.priority === "Critical" ? w.critical : t.priority === "Should" ? w.should : 0;
+  const base: Record<Priority, number> = { "Bug fix": w.bugFix, Critical: w.critical, Should: w.should, "Nice-to-have": 0 };
+  let n = t.priority ? base[t.priority] : 0;
   const est = t.estimate ?? 0;
   const toDue = daysUntil(t.dueDate, now);
   if (toDue !== null) n += Math.max(0, w.urgencyHorizonDays - toDue) * w.urgencyPerDay;
   const age = daysSince(t.opened, now);
   if (age !== null) n += (Math.min(age, 365) / 30) * w.agePer30Days;
   n += t.carryovers * w.perCarryover;
-  n += est === 1 ? w.smallBonus : est === 2 ? w.smallBonus * 0.5 : 0;
+  // Small work gets the bonus: in full up to one FTE-sprint, half up to two.
+  n += est > 0 && est <= 1 ? w.smallBonus : est > 1 && est <= 2 ? w.smallBonus * 0.5 : 0;
   return Math.round(n);
 }
 

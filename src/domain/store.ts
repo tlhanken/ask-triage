@@ -5,7 +5,7 @@
  */
 import { iso } from "./dates";
 import { compareSprints, defaultSprints } from "./releases";
-import { type DecisionAction, DEFAULT_PROJECTS, DEFAULT_SETTINGS, isOpen, type ProjectId, type Settings, type Sprint, type Ticket } from "./schema";
+import { CATEGORIES, cleanLink, type DecisionAction, DECISIONS, DEFAULT_PROJECTS, DEFAULT_SETTINGS, isEstimate, isOpen, PRIORITIES, type ProjectId, type Settings, type Sprint, STATES, type Ticket } from "./schema";
 import { seedTickets } from "./seed";
 
 export interface Decision {
@@ -19,6 +19,8 @@ export interface Decision {
   revisit: string | null;
   /** The release the ticket ships in after the decision, if any. */
   sprint: string | null;
+  /** Logged again by a revert, so its revisit date is current. Not a new decision. */
+  restated?: boolean;
 }
 
 /**
@@ -42,6 +44,9 @@ export interface Snapshot {
   order?: number[];
   /** Settings before the change, only when the change altered them. */
   settings?: Settings;
+  /** The id of the first decision the change logged, when it logged any. A revert
+   *  reads it to know what has been decided since. */
+  decided?: number;
   /** Structured form of the action, when it is one we can describe. Lets the
    *  board answer questions like "what was added after the freeze?" without
    *  storing anything on the ticket itself. */
@@ -49,8 +54,10 @@ export interface Snapshot {
 }
 
 /** The stored format. 4: history entries record changes, not full states.
- *  5: the plan workflow — nullable estimate and priority, noHardDate, planned. */
-export const STORE_VERSION = 5;
+ *  5: the plan workflow — nullable estimate and priority, noHardDate, planned.
+ *  6: Prioritize — every ticket carries a rank.
+ *  7: Bug fix priority — settings carry its draft-score weight. */
+export const STORE_VERSION = 8;
 
 export interface Store {
   version: typeof STORE_VERSION;
@@ -87,48 +94,85 @@ export function freshStore(now = new Date()): Store {
   };
 }
 
+export type RestoreCheck = { ok: true } | { ok: false; reason: string };
+
 /**
- * Replace the register with the demo data, as a recordable change.
- *
- * The register file is untracked, so this must never be a dead end: it keeps the
- * history (the caller records it, so it can be reverted like any other change),
- * keeps the decision log, which is append-only, and gives the demo tickets fresh
- * ids so no id is ever reused and no old decision attaches to a demo ticket.
+ * A backup in place of the register, whole: tickets, releases, settings, decisions
+ * and history. Mixing a backup into the current register would tie the current
+ * history and decisions to whatever tickets the backup gave those ids, so nothing
+ * of the current register is kept but its id counters, which carry on past both, so
+ * no id is reused. The app keeps the replaced register as a file: that is the way back.
  */
-export function resetToSeed(s: Store, now = new Date()): Store {
-  const seed = freshStore(now);
-  const start = s.nextTicketId;
-  const tickets = seed.tickets.map((t, i) => ({ ...t, id: start + i }));
-  return { ...s, tickets, settings: seed.settings, nextTicketId: start + tickets.length };
+export function restoreBackup(s: Store, backup: Store): Store {
+  return {
+    ...backup,
+    nextTicketId: Math.max(s.nextTicketId, backup.nextTicketId),
+    nextDecisionId: Math.max(s.nextDecisionId, backup.nextDecisionId),
+  };
 }
 
-/** Validate the parsed shape; anything unrecognised falls back to seed. */
+/** Is there anything to restore? A backup with no tickets never is. */
+export function checkRestore(s: Store, backup: Store): RestoreCheck {
+  if (backup.tickets.length === 0) return { ok: false, reason: "the backup has no tickets" };
+  if (serialize(restoreBackup(s, backup)) === serialize(s)) return { ok: false, reason: "the backup matches the register already" };
+  return { ok: true };
+}
+
+// The shape checks behind readStore. Each one guards something a screen or a
+// planning rule reads without checking: a decision's projects are joined, a
+// release's dates are compared as strings, a history entry's time is parsed.
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const isId = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) > 0;
+const isNum = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+const isText = (x: unknown): x is string => typeof x === "string";
+const textOrNull = (x: unknown): boolean => x === null || isText(x);
+const isTextList = (x: unknown): boolean => Array.isArray(x) && x.every(isText);
+const oneOf = (list: readonly string[]) => (x: unknown): boolean => isText(x) && list.includes(x);
+const unique = (xs: unknown[]): boolean => new Set(xs).size === xs.length;
+
+export function validTicket(t: unknown, nextId: number): boolean {
+  return isObj(t) && isId(t.id) && t.id < nextId &&
+    isText(t.name) && isText(t.summary) && isText(t.notes) &&
+    isTextList(t.projects) && isTextList(t.stakeholders) &&
+    textOrNull(t.externalUrl) && textOrNull(t.dueDate) && typeof t.noHardDate === "boolean" &&
+    (t.estimate === null || isEstimate(t.estimate)) &&
+    (t.priority === null || oneOf(PRIORITIES)(t.priority)) &&
+    (t.type === null || oneOf(CATEGORIES)(t.type)) &&
+    oneOf(STATES)(t.state) &&
+    ["opened", "sprint", "planned", "lastTouched", "closed"].every((k) => textOrNull(t[k])) &&
+    isNum(t.carryovers) && (t.rank === null || isNum(t.rank));
+}
+
+function validDecision(d: unknown, nextId: number): boolean {
+  return isObj(d) && isId(d.id) && d.id < nextId && isText(d.at) && isId(d.ticketId) &&
+    isText(d.ticketLabel) && isTextList(d.projects) && oneOf(DECISIONS)(d.action) &&
+    isText(d.reason) && textOrNull(d.revisit) && textOrNull(d.sprint);
+}
+
+const validSprint = (sp: unknown): boolean =>
+  isObj(sp) && isText(sp.name) && textOrNull(sp.freeze) && textOrNull(sp.release) &&
+  (sp.capacity === null || isNum(sp.capacity));
+
+export function validSettings(x: unknown): boolean {
+  return isObj(x) && isNum(x.sprintLengthDays) && isNum(x.commitTargetPerSprint) && isNum(x.throughputPerWeek) &&
+    isObj(x.weights) && Object.keys(DEFAULT_SETTINGS.weights).every((k) => isNum((x.weights as Record<string, unknown>)[k])) &&
+    Array.isArray(x.sprints) && x.sprints.every(validSprint) && unique(x.sprints.map((sp) => sp.name));
+}
+
+/** Only what a screen reads before a revert checks the rest (readableEntry). */
+const validEntry = (h: unknown): boolean => isObj(h) && isText(h.at) && isText(h.label) && isObj(h.tickets);
+
+/** Validate the parsed shape. Unknown extra fields are ignored; a wrong one refuses the whole register. */
 function looksValid(s: unknown): s is Store {
-  const v = s as Store;
-  return (
-    !!v &&
-    v.version === STORE_VERSION &&
-    typeof v.nextTicketId === "number" &&
-    typeof v.nextDecisionId === "number" &&
-    Array.isArray(v.tickets) &&
-    v.tickets.every(
-      (t) =>
-        typeof t.id === "number" &&
-        typeof t.name === "string" &&
-        typeof t.summary === "string" &&
-        Array.isArray(t.projects) &&
-        Array.isArray(t.stakeholders) &&
-        typeof t.carryovers === "number" &&
-        typeof t.noHardDate === "boolean" &&
-        "sprint" in t &&
-        "planned" in t,
-    ) &&
-    Array.isArray(v.decisions) &&
-    !!v.settings &&
-    !!v.settings.weights &&
-    typeof v.settings.weights === "object" &&
-    Array.isArray(v.settings.sprints)
-  );
+  if (!isObj(s) || s.version !== STORE_VERSION || !isId(s.nextTicketId) || !isId(s.nextDecisionId)) return false;
+  const { tickets, decisions, history } = s;
+  return Array.isArray(tickets) && tickets.every((t) => validTicket(t, s.nextTicketId as number)) &&
+    unique(tickets.map((t) => t.id)) &&
+    Array.isArray(decisions) && decisions.every((d) => validDecision(d, s.nextDecisionId as number)) &&
+    unique(decisions.map((d) => d.id)) &&
+    validSettings(s.settings) &&
+    // A missing history is repaired on the way in; a revert checks each entry in full.
+    (!Array.isArray(history) || history.every(validEntry));
 }
 
 /**
@@ -220,6 +264,7 @@ export const blankTicket = (now = new Date()): Omit<Ticket, "id"> => ({
   carryovers: 0,
   lastTouched: iso(now),
   closed: null,
+  rank: null,
 });
 
 // ---------------------------------------------------------------- ticket CRUD
@@ -230,6 +275,7 @@ export function createTicket(s: Store, draft: Omit<Ticket, "id">): Store {
     id: s.nextTicketId,
     projects: [...draft.projects],
     stakeholders: [...draft.stakeholders],
+    externalUrl: cleanLink(draft.externalUrl),
   };
   return { ...s, tickets: [...s.tickets, t], nextTicketId: s.nextTicketId + 1 };
 }
@@ -250,6 +296,7 @@ export function patchTicket(t: Ticket, patch: Partial<Ticket>, now = new Date())
     stakeholders: patch.stakeholders ? [...patch.stakeholders] : t.stakeholders,
     lastTouched: patch.lastTouched ?? iso(now),
   };
+  if ("externalUrl" in patch) next.externalUrl = cleanLink(patch.externalUrl);
   if (patch.dueDate && patch.dueDate !== t.dueDate) next.noHardDate = false;
   else if (patch.noHardDate && !t.noHardDate) next.dueDate = null;
 
@@ -274,7 +321,21 @@ export function updateTicket(s: Store, id: number, patch: Partial<Ticket>, now =
  * never comes back from its deferral.
  */
 export function deleteTicket(s: Store, id: number): Store {
-  return { ...s, tickets: s.tickets.filter((t) => t.id !== id) };
+  if (!s.tickets.some((t) => t.id === id)) return s;
+  return closeRankGaps({ ...s, tickets: s.tickets.filter((t) => t.id !== id) });
+}
+
+/**
+ * Renumber open ranked tickets 1..n after one closes or is deleted. Moving up
+ * because of it is not work on a ticket, so nothing but the rank changes.
+ */
+export function closeRankGaps(s: Store): Store {
+  const rank = new Map(s.tickets
+    .filter((t) => isOpen(t) && t.rank !== null)
+    .sort((a, b) => a.rank! - b.rank! || a.id - b.id)
+    .map((t, i) => [t.id, i + 1]));
+  if (s.tickets.every((t) => !rank.has(t.id) || rank.get(t.id) === t.rank)) return s;
+  return { ...s, tickets: s.tickets.map((t) => (rank.has(t.id) && rank.get(t.id) !== t.rank ? { ...t, rank: rank.get(t.id)! } : t)) };
 }
 
 /** Add a release column, slotted in by version. Dates start empty. */
@@ -283,13 +344,13 @@ export function addSprint(s: Store, name: string): Store {
   if (!clean || s.settings.sprints.some((x) => x.name === clean)) return s;
   const at = s.settings.sprints.findIndex((x) => compareSprints(clean, x.name) > 0);
   const sprints = [...s.settings.sprints];
-  const fresh: Sprint = { name: clean, freeze: null, release: null };
+  const fresh: Sprint = { name: clean, freeze: null, release: null, capacity: null };
   if (at < 0) sprints.push(fresh);
   else sprints.splice(at, 0, fresh);
   return { ...s, settings: { ...s.settings, sprints } };
 }
 
-/** Set a release's freeze and/or release date. */
+/** Set a release's freeze or release date, or its own capacity (null = the default). */
 export function updateSprint(s: Store, name: string, patch: Partial<Omit<Sprint, "name">>): Store {
   return {
     ...s,
@@ -322,11 +383,12 @@ export function removeSprint(s: Store, name: string, now = new Date()): Store {
 /**
  * Set the release a ticket ships in (or none). Placing work by hand is allowed for
  * any open ticket, ready or not; placing it takes it on, so a blocked or deferred
- * ticket becomes committed work again.
+ * ticket becomes committed work again. A release that does not exist changes nothing.
  */
 export function moveTicketToSprint(s: Store, id: number, sprint: string | null, now = new Date()): Store {
   const t = s.tickets.find((x) => x.id === id);
   if (!t || !isOpen(t)) return s;
+  if (sprint && !s.settings.sprints.some((x) => x.name === sprint)) return s;
   return updateTicket(s, id, { sprint, state: sprint ? "Committed" : "New" }, now);
 }
 
@@ -362,14 +424,23 @@ const dueRank = (t: Ticket): [number, string] =>
 
 /** A project's tickets, open ones by default, sorted by due date. */
 export function projectTickets(s: Store, project: string, includeClosed = false): Ticket[] {
-  return s.tickets
-    .filter((t) => t.projects.includes(project) && (includeClosed || isOpen(t)))
-    .sort((a, b) => {
-      const [ra, da] = dueRank(a);
-      const [rb, db] = dueRank(b);
-      return ra - rb || da.localeCompare(db) || a.id - b.id;
-    });
+  return byDue(s.tickets.filter((t) => t.projects.includes(project) && (includeClosed || isOpen(t))));
 }
+
+/**
+ * Tickets that belong to no project, sorted the same way. No project view would
+ * otherwise show them, so they would be seen only by searching the Register.
+ */
+export function unassignedTickets(s: Store, includeClosed = false): Ticket[] {
+  return byDue(s.tickets.filter((t) => t.projects.length === 0 && (includeClosed || isOpen(t))));
+}
+
+const byDue = (ts: Ticket[]): Ticket[] =>
+  ts.sort((a, b) => {
+    const [ra, da] = dueRank(a);
+    const [rb, db] = dueRank(b);
+    return ra - rb || da.localeCompare(db) || a.id - b.id;
+  });
 
 /** How many tickets currently carry a project. */
 export const projectUsage = (s: Store, name: string): number =>

@@ -1,25 +1,33 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ignoreShortcut } from "./keys";
 import { derive, missingRequired, nudges, REQUIRED_WHY, riskAlerts } from "../domain/assess";
 import { REVISIT_WEEK_CHOICES, REVISIT_WEEKDAY, revisitInWeeks } from "../domain/dates";
 import { findSprint } from "../domain/releases";
-import { type DecisionAction, estimateLabel, externalLabel, label, priorityLabel, type Ticket } from "../domain/schema";
+import { type DecisionAction, estimateLabel, formatUnits, isUrgent, priorityLabel, type Ticket, ticketLabel } from "../domain/schema";
 import { type CloseOutChoice, defaultRevisit } from "../domain/decisions";
 import { type Move } from "../domain/optimize";
-import { checkReport, closeOutQueue, type FillOutItem, fillOutQueue, type Pipeline, scheduleQueue } from "../domain/pipeline";
+import {
+  checkReport, closeOutQueue, type Facets, facets, type FillOutItem, fillOutQueue, filterMatches, NO_PROJECT, type Pipeline,
+  type PlanFilter, prioritizeView, type ProjectChoice, type RoughSort, scheduleQueue, TYPE_CHOICES, type TypeChoice,
+} from "../domain/pipeline";
 import { type Store } from "../domain/store";
-import { DueField, EstimateField, PriorityField, TypeField } from "./fields";
+import { DueField, EstimateField, PriorityField, ProjectPicker, SummaryField, TypeField } from "./fields";
+import Prioritize from "./Prioritize";
 import Schedule from "./Schedule";
+import FilterMenu from "./FilterMenu";
+import ExternalLinks from "./ExternalLinks";
 
 /**
- * The Plan page: fill out, schedule, check.
+ * The Plan page: fill out, prioritize, schedule, check.
  *
- * Each step is a queue that empties. Stepping through one changes nothing; only an
+ * Each step is a queue that empties, except Prioritize's unranked work, which stays
+ * until it is ranked or set aside. Stepping through one changes nothing; only an
  * explicit key or button writes. j and k step in every step; the decision keys
- * (x decline, d defer, b block, a take on) work only in Fill out.
+ * (x decline, d defer, b block, a take on) work only in Fill out, and the ranking
+ * keys only in Prioritize.
  */
 
-export type Step = "fill" | "schedule" | "check";
+export type Step = "fill" | "prioritize" | "schedule" | "check";
 
 interface Props {
   store: Store;
@@ -28,7 +36,12 @@ interface Props {
   onStep: (s: Step) => void;
   onEdit: (t: Ticket) => void;
   onFill: (id: number, patch: Partial<Ticket>) => void;
+  onAddProject: (name: string) => void;
   onDecide: (id: number, action: DecisionAction, reason: string, revisit: string | null) => void;
+  /** Close as already complete: done where it is, or in `release` (null: in none). */
+  onComplete: (id: number, release?: string | null) => void;
+  onRank: (id: number, position: number) => void;
+  onUnrank: (id: number) => void;
   onCloseOut: (choices: { id: number; choice: CloseOutChoice }[]) => void;
   onMove: (id: number, sprint: string | null) => void;
   onAddSprint: (name: string) => void;
@@ -41,19 +54,31 @@ interface Props {
 
 export default function Plan(props: Props) {
   const { store, counts: p, step, onStep } = props;
-  const fill = useMemo(() => fillOutQueue(store), [store]);
-  const ready = useMemo(() => scheduleQueue(store), [store]);
-  const check = useMemo(() => checkReport(store), [store]);
-  const closeOut = useMemo(() => closeOutQueue(store), [store]);
+  // The sort and the type filter live here so j / k step through what is shown. One
+  // filter for Fill out, Prioritize and Schedule, so work can be taken type by type.
+  const [sort, setSort] = useState<RoughSort>("priority");
+  const [types, setTypes] = useState<TypeChoice[]>([]);
+  const [project, setProject] = useState<ProjectChoice>(null);
+  // Not memoised: these depend on today's date as well as the store.
+  const filter: PlanFilter = { types, project };
+  const fillAll = fillOutQueue(store);
+  const fill = fillAll.filter((x) => filterMatches(x.ticket, filter));
+  const toRank = prioritizeView(store, sort, filter);
+  const readyAll = scheduleQueue(store);
+  const ready = readyAll.filter((t) => filterMatches(t, filter));
+  const check = checkReport(store);
+  const closeOut = closeOutQueue(store);
+  const filterFor = step === "fill" ? facets(fillAll.map((x) => x.ticket), filter)
+    : step === "prioritize" ? toRank
+    : step === "schedule" ? facets(readyAll, filter)
+    : null;
 
   // One cursor per step, as a position in that step's queue.
-  const [at, setAt] = useState<Record<Step, number>>({ fill: 0, schedule: 0, check: 0 });
-  const checkIds = useMemo(
-    () => [...closeOut.flatMap((c) => c.tickets.map((t) => t.id)), ...check.flatMap((r) => r.rows.map((x) => x.ticket.id))],
-    [closeOut, check],
-  );
+  const [at, setAt] = useState<Record<Step, number>>({ fill: 0, prioritize: 0, schedule: 0, check: 0 });
+  const checkIds = [...closeOut.flatMap((c) => c.tickets.map((t) => t.id)), ...check.flatMap((r) => r.rows.map((x) => x.ticket.id))];
   const ids: Record<Step, number[]> = {
     fill: fill.map((x) => x.ticket.id),
+    prioritize: [...toRank.ranked.map((x) => x.ticket.id), ...toRank.unranked.map((t) => t.id)],
     schedule: ready.map((t) => t.id),
     check: checkIds,
   };
@@ -85,20 +110,37 @@ export default function Plan(props: Props) {
 
   return (
     <div>
-      <nav className="steps" aria-label="Plan steps">
-        {tab("fill", "1 · Fill out", p.fillOut)}
-        {tab("schedule", "2 · Schedule", p.schedule)}
-        {tab("check", "3 · Check", p.check)}
+      <div className="plan-bar">
+        <nav className="steps" aria-label="Plan steps">
+          {tab("fill", "1 · Fill out", p.fillOut)}
+          {tab("prioritize", "2 · Prioritize", p.prioritize)}
+          {tab("schedule", "3 · Schedule", p.schedule)}
+          {tab("check", "4 · Check", p.check)}
+        </nav>
+        {filterFor && (
+          <PlanFilterBar types={types} onTypes={setTypes} project={project} onProject={setProject}
+                         projects={store.settings.projects} facets={filterFor} />
+        )}
         <div className="spacer" />
-        <span className="dim small">j / k step{step === "fill" ? " · x d b a decide" : " · enter to edit"}</span>
-      </nav>
+        <span className="dim small">
+          j / k step{step === "fill" ? " · x d b a c decide" : step === "prioritize" ? " · r t [ ] u rank" : " · enter to edit"}
+        </span>
+      </div>
 
       {step === "fill" && (
-        <FillOut store={store} queue={fill} at={cur} onStepTo={(i) => setAt((a) => ({ ...a, fill: i }))}
-                 onEdit={props.onEdit} onFill={props.onFill} onDecide={props.onDecide} />
+        <FillOut store={store} queue={fill} hidden={filterFor?.hidden ?? 0} at={cur}
+                 onStepTo={(i) => setAt((a) => ({ ...a, fill: i }))}
+                 onEdit={props.onEdit} onFill={props.onFill} onAddProject={props.onAddProject}
+                 onDecide={props.onDecide} onComplete={props.onComplete} />
+      )}
+      {step === "prioritize" && (
+        <Prioritize store={store} view={toRank} sort={sort} onSort={setSort}
+                    focusId={focusId} onEdit={props.onEdit} onRank={props.onRank}
+                    onUnrank={props.onUnrank} onDecide={props.onDecide} onComplete={props.onComplete} />
       )}
       {step === "schedule" && (
-        <Schedule store={store} focusId={focusId} onEdit={props.onEdit} onMove={props.onMove}
+        <Schedule store={store} filter={filter} focusId={focusId} onEdit={props.onEdit} onMove={props.onMove}
+                  onComplete={props.onComplete}
                   onAddSprint={props.onAddSprint} onRemoveSprint={props.onRemoveSprint}
                   onShiftSprint={props.onShiftSprint} onApplyPlan={props.onApplyPlan}
                   onEditSprint={props.onEditSprint} onFillDates={props.onFillDates} />
@@ -106,6 +148,50 @@ export default function Plan(props: Props) {
       {step === "check" && (
         <Check store={store} report={check} closeOut={closeOut} focusId={focusId}
                onEdit={props.onEdit} onCloseOut={props.onCloseOut} />
+      )}
+    </div>
+  );
+}
+
+// --------------------------------------------------------------- Filter
+
+const typeName = (c: TypeChoice) => (c === "none" ? "no type" : c);
+
+/**
+ * Narrows Fill out, Prioritize and Schedule by type and by project, as two compact
+ * menus. Each count says what choosing it would show alongside the other choice.
+ * Projects offered are those with work in this step, plus whichever is chosen.
+ */
+function PlanFilterBar({ types, onTypes, project, onProject, projects, facets: f }: {
+  types: TypeChoice[];
+  onTypes: (t: TypeChoice[]) => void;
+  project: ProjectChoice;
+  onProject: (p: ProjectChoice) => void;
+  projects: readonly string[];
+  facets: Facets;
+}) {
+  // Only Fill out holds untyped work, so "no type" is offered only where there is some.
+  const typeOptions = TYPE_CHOICES
+    .filter((c) => c !== "none" || f.byType.none > 0 || types.includes("none"))
+    .map((c) => ({ value: c, label: typeName(c), count: f.byType[c] }));
+  const none = f.byProject[NO_PROJECT] ?? 0;
+  const projectOptions = [
+    ...projects.filter((p) => (f.byProject[p] ?? 0) > 0 || p === project)
+      .map((p) => ({ value: p, label: p, count: f.byProject[p] ?? 0 })),
+    ...(none > 0 || project === NO_PROJECT ? [{ value: NO_PROJECT, label: "no project", count: none }] : []),
+  ];
+  const active = types.length > 0 || project !== null;
+  return (
+    <div className="filter-bar">
+      <FilterMenu name="Type" allLabel="all types" multiple options={typeOptions} selected={types}
+                  onChange={(v) => onTypes(v as TypeChoice[])} />
+      <FilterMenu name="Project" allLabel="all projects" options={projectOptions}
+                  selected={project === null ? [] : [project]} onChange={(v) => onProject(v.length ? v[0] : null)} />
+      {active && (
+        <>
+          <span className="dim small">{f.hidden > 0 ? `${f.hidden} hidden by the filter` : "nothing hidden"}</span>
+          <button type="button" className="filter-reset" onClick={() => { onTypes([]); onProject(null); }}>reset</button>
+        </>
       )}
     </div>
   );
@@ -121,16 +207,20 @@ const dayLabel = (iso: string): string => {
 };
 
 type Pending = "Decline" | "Defer" | "Block";
-const KEYS: Record<string, Pending | "Accept"> = { x: "Decline", d: "Defer", b: "Block", a: "Accept" };
+const KEYS: Record<string, Pending | "Accept" | "Done"> = { x: "Decline", d: "Defer", b: "Block", a: "Accept", c: "Done" };
 
-function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
+function FillOut({ store, queue, hidden, at, onStepTo, onEdit, onFill, onAddProject, onDecide, onComplete }: {
   store: Store;
   queue: FillOutItem[];
+  /** Tickets to fill out that the filter hides. */
+  hidden: number;
   at: number;
   onStepTo: (i: number) => void;
   onEdit: (t: Ticket) => void;
   onFill: (id: number, patch: Partial<Ticket>) => void;
+  onAddProject: (name: string) => void;
   onDecide: (id: number, action: DecisionAction, reason: string, revisit: string | null) => void;
+  onComplete: (id: number) => void;
 }) {
   // Bind a pending decision prompt to the ticket it was opened for, so a ticket
   // leaving the queue (e.g. its last field filled) never leaks the prompt onto the next one.
@@ -145,16 +235,21 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
 
   const reset = () => { setPending(null); setReason(""); setRevisit(""); };
 
-  const commit = (action: DecisionAction) => {
+  const commit = (action: DecisionAction, why = reason.trim()) => {
     if (!t) return;
     const needsRevisit = action === "Defer" || action === "Block";
-    onDecide(t.id, action, reason.trim(), needsRevisit ? (revisit || defaultRevisit()) : null);
-    setToast(`Recorded ${action.toLowerCase()} · ${label(t.id)}`);
+    if (action === "Done") onComplete(t.id);
+    else onDecide(t.id, action, why, needsRevisit ? (revisit || defaultRevisit()) : null);
+    setToast(action === "Done"
+      ? `${ticketLabel(t)} marked already complete`
+      : `Recorded ${action.toLowerCase()} · ${ticketLabel(t)}`);
     reset();
   };
 
-  const start = (action: Pending | "Accept") => {
+  const start = (action: Pending | "Accept" | "Done") => {
     if (!t) return;
+    // Nothing to explain: it is finished, so it needs no reason and no revisit.
+    if (action === "Done") { commit("Done", "already complete"); return; }
     if (action === "Accept") {
       if (!item?.returned) return;                       // only returned work is taken on by key
       commit("Accept");
@@ -170,7 +265,7 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
     if (!t) return;
     const left = missingRequired({ ...t, ...patch });
     onFill(t.id, patch);
-    if (left.length === 0 && !item?.returned) setToast(`${label(t.id)} is ready — moved to Schedule`);
+    if (left.length === 0 && !item?.returned) setToast(`${ticketLabel(t)} is ready — moved to Prioritize`);
   };
 
   useEffect(() => {
@@ -209,6 +304,14 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
   }, [toast]);
 
   if (!t || !item) {
+    if (hidden > 0) {
+      return (
+        <div className="card empty">
+          Nothing matching the filter to fill out. {hidden} more outside it.
+          {toast && <div className="toast">{toast}</div>}
+        </div>
+      );
+    }
     return (
       <div className="card empty">
         Nothing to fill out. Every open ticket has a priority, a type, an estimate and a due date
@@ -240,10 +343,10 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
       )}
 
       <div className="card" key={t.id}>
-        <h2>{label(t.id)} · {t.name}</h2>
+        <h2>{ticketLabel(t)} · {t.name}</h2>
         <div className="badges">
           {t.projects.map((p) => <span className="badge" key={p}>{p}</span>)}
-          <span className={"badge " + (t.priority === "Critical" ? "critical" : "")}>{priorityLabel(t.priority)}</span>
+          <span className={"badge " + (isUrgent(t.priority) ? "critical" : "")}>{priorityLabel(t.priority)}</span>
           {t.type && <span className="badge">{t.type}</span>}
           <span className="badge">{estimateLabel(t.estimate)}</span>
           <span className="badge">{t.sprint ? `ships in ${t.sprint}` : "not scheduled"}</span>
@@ -276,19 +379,11 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
           <dt>Waited</dt><dd>{d.waitedLabel}</dd>
           <dt>Draft score</dt><dd className="mono">{d.score}</dd>
           <dt>External ticket</dt>
-          <dd>{t.externalUrl ? <a href={t.externalUrl} target="_blank" rel="noreferrer">{externalLabel(t.externalUrl)}</a> : "—"}</dd>
+          <dd><ExternalLinks url={t.externalUrl} empty="—" /></dd>
         </dl>
 
-        {help.length > 0 && (
-          <div className="nudges">
-            <div className="flabel">Would still help</div>
-            <ul className="alerts">
-              {help.map((a) => (
-                <li key={a.kind}><span className="badge">{a.what}</span><span className="small">{a.why}</span></li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <WouldHelp key={t.id} ticket={t} help={help} projects={store.settings.projects}
+                   onFill={(patch) => onFill(t.id, patch)} onAddProject={onAddProject} />
 
         {risks.length > 0 && (
           <ul className="alerts">
@@ -342,6 +437,7 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
           <button onClick={() => start("Defer")}><b>d</b> defer</button>
           <button onClick={() => start("Decline")}><b>x</b> decline — won't do</button>
           <button onClick={() => start("Block")}><b>b</b> blocked / hand back</button>
+          <button onClick={() => start("Done")}><b>c</b> already complete</button>
           <button onClick={() => onEdit(t)}><b>e</b> edit everything</button>
           <div className="spacer" />
           <button onClick={() => onStepTo(Math.max(0, at - 1))} disabled={at === 0}><b>k</b> previous</button>
@@ -356,6 +452,48 @@ function FillOut({ store, queue, at, onStepTo, onEdit, onFill, onDecide }: {
       </div>
 
       {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
+/**
+ * The details that help but never hold a ticket back: project and summary, editable
+ * here so filling a card out does not need the full editor.
+ *
+ * What was missing when the card opened stays editable until the card changes (it is
+ * keyed by ticket), so picking a first project does not take the picker away before a
+ * second can be added, and a summary does not vanish mid-thought.
+ */
+function WouldHelp({ ticket: t, help, projects, onFill, onAddProject }: {
+  ticket: Ticket;
+  help: ReturnType<typeof nudges>;
+  projects: readonly string[];
+  onFill: (patch: Partial<Ticket>) => void;
+  onAddProject: (name: string) => void;
+}) {
+  const [asked] = useState(() => ({ project: t.projects.length === 0, summary: !t.summary.trim() }));
+  if (help.length === 0 && !asked.project && !asked.summary) return null;
+  return (
+    <div className="nudges">
+      <div className="flabel">Would still help — never holds it back</div>
+      {(asked.project || asked.summary) && (
+        <div className="form">
+          {asked.project && (
+            <ProjectPicker selected={t.projects} all={projects}
+                           onAttach={(p) => onFill({ projects: [...t.projects, p] })}
+                           onDetach={(p) => onFill({ projects: t.projects.filter((x) => x !== p) })}
+                           onAddProject={onAddProject} />
+          )}
+          {asked.summary && <SummaryField value={t.summary} onChange={(v) => onFill({ summary: v })} />}
+        </div>
+      )}
+      {help.length > 0 && (
+        <ul className="alerts">
+          {help.map((a) => (
+            <li key={a.kind}><span className="badge">{a.what}</span><span className="small">{a.why}</span></li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -403,7 +541,7 @@ function Check({ store, report, closeOut, focusId, onEdit, onCloseOut }: {
               {c.tickets.map((t) => (
                 <fieldset key={t.id} className={"closeout-row" + (focusId === t.id ? " focus" : "")}>
                   <legend>
-                    <button className="tname" onClick={() => onEdit(t)}>{label(t.id)} · {t.name}</button>
+                    <button className="tname" onClick={() => onEdit(t)}>{ticketLabel(t)} · {t.name}</button>
                   </legend>
                   {(["Done", "Carry over", "Unschedule"] as const).map((ch) => {
                     const disabled = ch === "Carry over" && !c.next;
@@ -434,7 +572,7 @@ function Check({ store, report, closeOut, focusId, onEdit, onCloseOut }: {
               <b>{r.release ?? "Not scheduled"}</b>
               {sp && (
                 <span className="dim small">
-                  {sp.release ? `ships ${sp.release}` : "no release date"} · {r.load}/{r.capacity} units
+                  {sp.release ? `ships ${sp.release}` : "no release date"} · {formatUnits(r.load)}/{formatUnits(r.capacity)} FTE-sprints
                 </span>
               )}
             </div>
@@ -448,7 +586,7 @@ function Check({ store, report, closeOut, focusId, onEdit, onCloseOut }: {
             {r.rows.map((row) => (
               <div key={row.ticket.id} className={"check-row" + (focusId === row.ticket.id ? " focus" : "")}>
                 <button className="tname" onClick={() => onEdit(row.ticket)}>
-                  {label(row.ticket.id)} · {row.ticket.name}
+                  {ticketLabel(row.ticket)} · {row.ticket.name}
                 </button>
                 <ul className="alerts">
                   {row.alerts.map((a) => (

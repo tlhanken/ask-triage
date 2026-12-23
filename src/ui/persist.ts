@@ -14,6 +14,8 @@
 import { type Store, freshStore, readStore } from "../domain/store";
 
 const ENDPOINT = "/__data";
+/** Asks the server to keep the file a write replaces (src/server/localData.ts). */
+const KEEP_HEADER = "x-keep-current";
 
 // ---------------------------------------------------------------- browser storage
 
@@ -29,15 +31,30 @@ export const STORAGE_KEY = "revel-priority-tracker-v1";
 /** The register this browser last held, or a fresh one. Read through readStore,
  *  like every other load path. */
 export function load(): Store {
+  keepStored = false;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return (raw && readStore(raw)) || freshStore();
+    if (!raw) return freshStore();
+    const s = readStore(raw);
+    if (s) return s;
+    // The next save would overwrite a copy this version cannot read, so it is set
+    // aside first. If that fails (quota), the copy stays where it is.
+    keepStored = true;
+    localStorage.setItem(`${STORAGE_KEY}-refused`, raw);
+    keepStored = false;
+    return freshStore();
   } catch {
     return freshStore();
   }
 }
 
+let keepStored = false;
+
+/** True when save() is holding back, so this browser keeps none of the changes. */
+export const storageHeld = (): boolean => keepStored;
+
 export function save(s: Store): void {
+  if (keepStored) return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
   } catch {
@@ -55,6 +72,8 @@ export interface SaveResult {
   message: string;
   /** The file's new version after a successful write to the endpoint. */
   etag?: string;
+  /** Where the server kept the file a restore or overwrite replaced. */
+  kept?: string;
 }
 
 /** The register file as served, with the version a later save must send back. */
@@ -119,13 +138,18 @@ export async function currentEtag(): Promise<string | null | undefined> {
  *
  * `etag` is the version of the file this copy was based on. The server refuses the
  * write if the file has changed since; null means "there was no file", which only
- * establishes one.
+ * establishes one. `keepCurrent` asks the server to keep the file it replaces, as a
+ * restore does; without a server such a write fails instead of falling back to the picker.
  */
-export async function saveToFile(json: string, etag: string | null = null): Promise<SaveResult> {
+export async function saveToFile(json: string, etag: string | null = null, keepCurrent = false): Promise<SaveResult> {
   try {
     const r = await fetch(ENDPOINT, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(etag ? { "if-match": etag } : {}) },
+      headers: {
+        "content-type": "application/json",
+        ...(etag ? { "if-match": etag } : {}),
+        ...(keepCurrent ? { [KEEP_HEADER]: "1" } : {}),
+      },
       body: json,
     });
     if (r.ok) {
@@ -133,14 +157,16 @@ export async function saveToFile(json: string, etag: string | null = null): Prom
       let file = "the register file";
       let next: string | undefined = r.headers.get("etag") ?? undefined;
       let backup: string | undefined;
+      let kept: string | undefined;
       try {
-        const body = (await r.json()) as { file?: string; etag?: string; backup?: string };
+        const body = (await r.json()) as { file?: string; etag?: string; backup?: string; kept?: string };
         file = body.file ?? file;
         next = body.etag ?? next;
         backup = body.backup;
+        kept = body.kept;
       } catch { /* keep the generic name */ }
-      const kept = backup ? `; the previous format was kept at ${backup}` : "";
-      return { where: "file", message: `saved to ${file}${kept}`, etag: next };
+      const old = backup ? `; the previous format was kept at ${backup}` : "";
+      return { where: "file", message: `saved to ${file}${old}`, etag: next, kept };
     }
 
     // The endpoint answered and said no. Do NOT fall through to the picker: the
@@ -157,6 +183,8 @@ export async function saveToFile(json: string, etag: string | null = null): Prom
     }
     return { where: stale ? "stale" : "refused", message: why };
   } catch {
+    // A kept copy needs the server; a picker cannot make one.
+    if (keepCurrent) return { where: "none", message: "could not reach the register file" };
     /* no server — try the picker */
   }
 
@@ -175,6 +203,7 @@ export async function saveToFile(json: string, etag: string | null = null): Prom
       /* user cancelled */
     }
   }
+  if (keepStored) return { where: "refused", message: "not saved; download a copy instead" };
   return { where: "browser", message: "kept in this browser only" };
 }
 
@@ -199,9 +228,11 @@ export function saveOnExit(json: string, etag: string | null): void {
   }
 }
 
+/** Ask the user for a .json file and return its text; null if none was chosen.
+ *  Browsers without the open picker (Firefox, Safari) get a plain file input. */
 export async function loadFromPicker(): Promise<string | null> {
   const open = picker().showOpenFilePicker;
-  if (!open) return null;
+  if (!open) return pickWithInput();
   try {
     const [handle] = await open({
       types: [{ description: "JSON", accept: { "application/json": [".json"] } }],
@@ -211,4 +242,19 @@ export async function loadFromPicker(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+function pickWithInput(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (!f) { resolve(null); return; }
+      f.text().then(resolve, () => resolve(null));
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
 }

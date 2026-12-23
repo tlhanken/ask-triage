@@ -4,8 +4,8 @@ import { currentRelease, compareSprints } from "./releases";
 import { DEFAULT_PROJECTS, type Ticket } from "./schema";
 import { editTicket, lastSetAside, recordDecision, revisitDue } from "./decisions";
 import { revertTo, withHistory } from "./history";
-import { addProject, addSprint, blankTicket, createTicket, deleteTicket, freshStore, moveTicketToSprint, projectTickets, projectUsage, readStore, removeProject, removeSprint, renameProject, serialize, shiftSprint, updateTicket } from "./store";
-import { NOW, freezeClock, sprintNames } from "./test-fixtures";
+import { addProject, addSprint, blankTicket, createTicket, deleteTicket, freshStore, moveTicketToSprint, projectTickets, projectUsage, readStore, removeProject, removeSprint, renameProject, serialize, shiftSprint, unassignedTickets, updateSprint, updateTicket } from "./store";
+import { NOW, freezeClock, readyStore, sprintNames } from "./test-fixtures";
 
 freezeClock();
 
@@ -201,6 +201,15 @@ describe("one way in for every load path", () => {
     expect(readStore(JSON.stringify({ ...s, settings: { ...s.settings, weights: null } }))).toBeNull();
     expect(readStore(JSON.stringify({ ...s, nextTicketId: "nope" }))).toBeNull();
     expect(readStore(JSON.stringify({ ...s, tickets: [{ ...s.tickets[0], stakeholders: null }] }))).toBeNull();
+    const badCap = { ...s, settings: { ...s.settings, sprints: s.settings.sprints.map((sp) => ({ ...sp, capacity: "lots" })) } };
+    expect(readStore(JSON.stringify(badCap))).toBeNull();
+  });
+
+  it("a new release starts on the default capacity, and keeps its own once set", () => {
+    let s = addSprint(freshStore(), "v0.26");
+    expect(s.settings.sprints.find((sp) => sp.name === "v0.26")!.capacity).toBeNull();
+    s = updateSprint(s, "v0.26", { capacity: 4 });
+    expect(readStore(serialize(s))!.settings.sprints.find((sp) => sp.name === "v0.26")!.capacity).toBe(4);
   });
 });
 
@@ -236,6 +245,20 @@ describe("renaming a project", () => {
 });
 
 describe("a project's tickets by due date", () => {
+  it("lists open tickets on no project, by due date, and closed ones only when asked", () => {
+    let s = freshStore();
+    const [a, b, c] = s.tickets.map((t) => t.id);
+    s = updateTicket(s, a, { projects: [], dueDate: null, noHardDate: true }, NOW);
+    s = updateTicket(s, b, { projects: [], dueDate: "2027-01-01", noHardDate: false }, NOW);
+    s = updateTicket(s, c, { projects: [], state: "Done", closed: "2026-10-18" }, NOW);
+    const loose = s.tickets.filter((t) => t.projects.length === 0 && t.state !== "Done").map((t) => t.id);
+    expect(unassignedTickets(s).map((t) => t.id).sort()).toEqual(loose.sort());
+    expect(unassignedTickets(s)[0].id).toBe(b);                       // dated first
+    expect(unassignedTickets(s).map((t) => t.id)).not.toContain(c);
+    expect(unassignedTickets(s, true).map((t) => t.id)).toContain(c);
+    expect(unassignedTickets(s).every((t) => t.projects.length === 0)).toBe(true);
+  });
+
   it("puts dated work first by date, then no hard date, then unanswered", () => {
     let s = freshStore();
     const atlas = projectTickets(s, "Atlas").map((t) => t.id);
@@ -255,5 +278,14 @@ describe("a project's tickets by due date", () => {
     s = editTicket(s, t.id, { estimate: 1, noHardDate: false, dueDate: t.dueDate ?? null }, NOW);
     if (!isReady(s.tickets.find((x) => x.id === t.id)!)) s = editTicket(s, t.id, { dueDate: "2027-01-01" }, NOW);
     expect(s.decisions.map((d) => [d.action, d.ticketId])).toEqual([["Accept", t.id]]);
+  });
+});
+
+describe("closing a rank gap", () => {
+  it("changes ranks and nothing else", () => {
+    const s = readyStore();
+    const untouched = { ...s, tickets: s.tickets.map((t) => ({ ...t, lastTouched: null })) };
+    const after = deleteTicket(untouched, 1);
+    expect(after.tickets[0]).toEqual({ ...untouched.tickets[1], rank: 1 });
   });
 });

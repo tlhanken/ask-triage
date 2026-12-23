@@ -1,11 +1,11 @@
 import { useState, type DragEvent, type ReactNode } from "react";
 import { derive, isReady } from "../domain/assess";
-import { daysSince } from "../domain/dates";
-import { beingWorkedOn, daysToRelease, fillState, findSprint, hasShipped, isFrozen, spanOf, startsTooLate } from "../domain/releases";
-import { estimateLabel, isOpen, priorityLabel, type Ticket } from "../domain/schema";
+import { beingWorkedOn, capacityOf, daysToRelease, fillState, findSprint, freezeNotice, hasShipped, isFrozen, spanOf, startsTooLate } from "../domain/releases";
+import { estimateLabel, formatUnits, isOpen, isUrgent, priorityLabel, type Ticket, ticketLabel } from "../domain/schema";
+import ExternalLinks from "./ExternalLinks";
 import { slippedIn } from "../domain/history";
-import { explainPlan, type Move, optimizePlan, type OptimizeResult } from "../domain/optimize";
-import { scheduleQueue, spanLabel } from "../domain/pipeline";
+import { explainPlan, type Move, optimizePlan, type OptimizeResult, sameMoves } from "../domain/optimize";
+import { completeWithoutRelease, filterMatches, type PlanFilter, releaseColumn, scheduleQueue, spanLabel } from "../domain/pipeline";
 import { type Store } from "../domain/store";
 
 /** Schedule: ready work on the left, then the releases in the owner's display order.
@@ -14,10 +14,14 @@ import { type Store } from "../domain/store";
 
 interface Props {
   store: Store;
+  /** Plan's filter: narrows the Ready column only. Releases show everything, since capacity is shared. */
+  filter: PlanFilter;
   /** Highlighted by j/k in the ready column. */
   focusId: number | null;
   onEdit: (t: Ticket) => void;
   onMove: (id: number, sprint: string | null) => void;
+  /** Close as already complete: done where it is, or in `release` (null: in none). */
+  onComplete: (id: number, release?: string | null) => void;
   onAddSprint: (name: string) => void;
   onRemoveSprint: (name: string) => void;
   onShiftSprint: (name: string, delta: -1 | 1) => void;
@@ -27,55 +31,73 @@ interface Props {
 }
 
 export default function Schedule({
-  store, focusId, onEdit, onMove, onAddSprint, onRemoveSprint, onShiftSprint, onApplyPlan, onEditSprint,
+  store, filter, focusId, onEdit, onMove, onComplete, onAddSprint, onRemoveSprint, onShiftSprint, onApplyPlan, onEditSprint,
   onFillDates,
 }: Props) {
   const [dragging, setDragging] = useState<number | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [plan, setPlan] = useState<OptimizeResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The register changed under the proposal, so Apply showed a new one instead. */
+  const [changed, setChanged] = useState(false);
+  const propose = () => { setPlan(optimizePlan(store)); setChanged(false); };
+  const apply = (shown: OptimizeResult) => {
+    const fresh = optimizePlan(store);
+    if (!sameMoves(fresh.moves, shown.moves)) { setPlan(fresh); setChanged(true); return; }
+    onApplyPlan(fresh.moves);
+    setPlan(null);
+  };
   const why = plan ? explainPlan(plan) : "";
 
   const open = store.tickets.filter(isOpen);
-  const ready = scheduleQueue(store);
-  const target = store.settings.commitTargetPerSprint;
+  const allReady = scheduleQueue(store);
+  const ready = allReady.filter((t) => filterMatches(t, filter));
+  const complete = completeWithoutRelease(store);
   const releases = store.settings.sprints;
 
   /** Adding to a frozen release is allowed, and reported rather than blocked. */
   const move = (id: number, sprint: string | null) => {
-    const sp = findSprint(store.settings, sprint);
-    if (sp && isFrozen(sp)) {
-      const after = sp.freeze ? (daysSince(sp.freeze) ?? 0) : 0;
-      setNotice(
-        `${sp.name} froze on ${sp.freeze}` +
-        (after > 0 ? `, ${after} day${after === 1 ? "" : "s"} ago` : ", today") +
-        ". This is scope after freeze.",
-      );
-    }
+    const frozen = freezeNotice(findSprint(store.settings, sprint));
+    if (frozen) setNotice(frozen);
     onMove(id, sprint);
   };
 
   const drop = (sprint: string | null) => (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const raw = e.dataTransfer?.getData("text/plain") ?? "";
-    const id = dragging ?? (raw ? Number(raw) : NaN);
-    if (Number.isFinite(id) && id > 0) move(id, sprint);
+    const id = droppedId(e);
+    if (id !== null) move(id, sprint);
     setDragging(null);
     setOver(null);
   };
 
-  const byScore = (a: Ticket, b: Ticket) =>
-    derive(b, store.settings).score - derive(a, store.settings).score;
+  const droppedId = (e: DragEvent<HTMLDivElement>): number | null => {
+    const raw = e.dataTransfer?.getData("text/plain") ?? "";
+    const id = dragging ?? (raw ? Number(raw) : NaN);
+    return Number.isFinite(id) && id > 0 ? id : null;
+  };
+
+  const dropComplete = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const id = droppedId(e);
+    if (id !== null) onComplete(id, null);
+    setDragging(null);
+    setOver(null);
+  };
+
+  const cardProps = {
+    store, onEdit, onMove: move, onComplete, draggingId: dragging,
+    onCardDragStart: setDragging, onCardDragEnd: () => { setDragging(null); setOver(null); },
+  };
 
   return (
     <div>
       <div className="toolbar">
         <span className="dim small">
-          {releases.length} releases · {open.length} open · {ready.length} ready to schedule ·
+          {releases.length} releases · {open.length} open · {allReady.length} ranked to schedule ·
           {" "}drag a card between columns · click a release name for its dates
         </span>
         <div className="spacer" />
-        <button onClick={() => setPlan(optimizePlan(store))} title="Propose releases for unscheduled work">
+        <button onClick={propose} title="Propose releases for unscheduled work">
           Auto-optimize
         </button>
         <form
@@ -104,14 +126,20 @@ export default function Schedule({
             <b>Proposed releases</b>
             <span className="dim small">
               {plan.moves.length} move{plan.moves.length === 1 ? "" : "s"} · nothing moves until you
-              apply · places only ready work, never into a shipped or frozen release
+              apply · places only ranked work, in rank order, never into a shipped or frozen release
             </span>
             <div className="spacer" />
             {plan.moves.length > 0 && (
-              <button className="pick" onClick={() => { onApplyPlan(plan.moves); setPlan(null); }}>Apply</button>
+              <button className="pick" onClick={() => apply(plan)}>Apply</button>
             )}
             <button onClick={() => setPlan(null)}>Discard</button>
           </div>
+
+          {changed && (
+            <div className="small" role="status">
+              The register has changed, so this is a new proposal. Nothing has moved.
+            </div>
+          )}
 
           {plan.moves.length > 0 ? (
             <ul className="plan-list">
@@ -151,28 +179,25 @@ export default function Schedule({
       <div className="board">
         <Column
           title="Ready to schedule"
-          subtitle={`${ready.length} ready, by priority`}
+          subtitle={`${ready.length}${ready.length !== allReady.length ? ` of ${allReady.length}` : ""} ranked, most important first`}
           dates={null}
           tickets={ready}
           continuing={[]}
           focusId={focusId}
-          store={store}
-          onEdit={onEdit}
-          onMove={move}
           onRemove={null}
           onShift={null}
           isOver={over === "Ready"}
           onDragOverColumn={() => setOver("Ready")}
           onDragLeaveColumn={() => setOver((c) => (c === "Ready" ? null : c))}
           onDropColumn={drop(null)}
-          draggingId={dragging}
-          onCardDragStart={setDragging}
-          onCardDragEnd={() => { setDragging(null); setOver(null); }}
+          {...cardProps}
         />
         {releases.map((sp, i) => {
-          const ts = open.filter((t) => t.sprint === sp.name);
           const continuing = open.filter((t) => t.sprint !== sp.name && spanOf(t, store.settings).releases.includes(sp.name));
+          // Work closed as done in this release: kept on the board as the record of what it shipped.
+          const done = store.tickets.filter((t) => t.state === "Done" && t.sprint === sp.name);
           const { load, room, state } = fillState(store.tickets, sp.name, store.settings);
+          const capacity = capacityOf(store.settings, sp.name);
           const frozen = isFrozen(sp);
           const shipped = hasShipped(sp);
           const toRelease = daysToRelease(sp);
@@ -181,7 +206,8 @@ export default function Schedule({
             <Column
               key={sp.name}
               title={sp.name}
-              subtitle={`${load}/${target} units — ${state === "over" ? `over by ${-room}` : state === "full" ? "FULL" : `${room} left`}`}
+              subtitle={`${formatUnits(load)}/${formatUnits(capacity)} FTE-sprints — ${state === "over" ? `over by ${formatUnits(-room)}` : state === "full" ? "FULL" : `${formatUnits(room)} left`}`
+                + (done.length ? ` · ${done.length} done` : "")}
               dates={
                 <>
                   {sp.freeze ? `freeze ${sp.freeze}` : "no freeze"}
@@ -194,6 +220,7 @@ export default function Schedule({
                   )}
                   {frozen && <span className="chip mini flag" style={{ marginLeft: 6 }}>frozen</span>}
                   {shipped && <span className="chip mini" style={{ marginLeft: 6 }}>shipped</span>}
+                  {sp.capacity !== null && <span className="chip mini" style={{ marginLeft: 6 }}>own capacity</span>}
                   {slips.length > 0 && (
                     <span className="chip mini flag" style={{ marginLeft: 6 }}>
                       {slips.length} after freeze
@@ -202,12 +229,10 @@ export default function Schedule({
                 </>
               }
               over={state !== "room"}
-              tickets={[...ts].sort(byScore)}
+              tickets={releaseColumn(store, sp.name)}
               continuing={continuing}
+              done={done}
               focusId={null}
-              store={store}
-              onEdit={onEdit}
-              onMove={move}
               onEditSprint={() => onEditSprint(sp.name)}
               onRemove={() => onRemoveSprint(sp.name)}
               onShift={(delta) => onShiftSprint(sp.name, delta)}
@@ -217,19 +242,65 @@ export default function Schedule({
               onDragOverColumn={() => setOver(sp.name)}
               onDragLeaveColumn={() => setOver((c) => (c === sp.name ? null : c))}
               onDropColumn={drop(sp.name)}
-              draggingId={dragging}
-              onCardDragStart={setDragging}
-              onCardDragEnd={() => { setDragging(null); setOver(null); }}
+              {...cardProps}
             />
           );
         })}
+        <CompleteColumn tickets={complete} onEdit={onEdit} isOver={over === COMPLETE}
+                        onDragOver={() => setOver(COMPLETE)}
+                        onDragLeave={() => setOver((c) => (c === COMPLETE ? null : c))}
+                        onDrop={dropComplete} />
+      </div>
+    </div>
+  );
+}
+
+
+const COMPLETE = "__complete__";
+
+/**
+ * Work done with no release: finished before it was ever placed in one. Drop an open
+ * card here to close it so, out of any release; its cards are finished, so they do
+ * not drag out.
+ * A revert from History brings one back. Always shown, so it is there to drop on.
+ */
+function CompleteColumn({ tickets, onEdit, isOver, onDragOver, onDragLeave, onDrop }: {
+  tickets: Ticket[];
+  onEdit: (t: Ticket) => void;
+  isOver: boolean;
+  onDragOver: () => void;
+  onDragLeave: () => void;
+  onDrop: (e: DragEvent<HTMLDivElement>) => void;
+}) {
+  return (
+    <div className="col" aria-label="Complete, no release">
+      <div className="col-head">
+        <b>Complete, no release</b>
+        <span className="small dim">{tickets.length} done</span>
+      </div>
+      <div className="col-dates small dim">already finished outside a release · drop a card here to close it so</div>
+      <div className={"col-body" + (isOver ? " over" : "")}
+           onDragOver={(e) => { e.preventDefault(); onDragOver(); }}
+           onDragLeave={onDragLeave}
+           onDrop={onDrop}>
+        {tickets.map((t) => (
+          <div className="tcard done" key={t.id}>
+            <button className="tname" onClick={() => onEdit(t)}>{ticketLabel(t)} · {t.name}</button>
+            <div className="chips small">
+              {t.projects.map((p) => <span className="chip mini" key={p}>{p}</span>)}
+              <ExternalLinks url={t.externalUrl} chip />
+            </div>
+            <div className="small dim">{t.closed ? `done ${t.closed}` : "done"}</div>
+          </div>
+        ))}
+        {tickets.length === 0 && <div className="dim small empty-mini">nothing yet</div>}
       </div>
     </div>
   );
 }
 
 function Column({
-  title, subtitle, dates, tickets, continuing, focusId, store, onEdit, onMove, over, onRemove, onEditSprint,
+  title, subtitle, dates, tickets, continuing, done = [], focusId, store, onEdit, onMove, onComplete, over, onRemove, onEditSprint,
   onShift, canLeft, canRight, isOver, onDragOverColumn, onDragLeaveColumn, onDropColumn, draggingId,
   onCardDragStart, onCardDragEnd,
 }: {
@@ -239,10 +310,13 @@ function Column({
   tickets: Ticket[];
   /** Tickets that span this release but ship later: shown as slim rows. */
   continuing: Ticket[];
+  /** Work done in this release: read-only, after the open work, so it stays as history. */
+  done?: Ticket[];
   focusId: number | null;
   store: Store;
   onEdit: (t: Ticket) => void;
   onMove: (id: number, sprint: string | null) => void;
+  onComplete: (id: number) => void;
   over?: boolean;
   onRemove: (() => void) | null;
   onEditSprint?: () => void;
@@ -307,10 +381,11 @@ function Column({
               <button className="tname" onClick={() => onEdit(t)}>{d.name}</button>
               <div className="chips small">
                 {d.projects.map((p) => <span className="chip mini" key={p}>{p}</span>)}
-                <span className={"chip mini " + (d.priority === "Critical" ? "crit" : "")}>{priorityLabel(d.priority)}</span>
+                <span className={"chip mini " + (isUrgent(d.priority) ? "crit" : "")}>{priorityLabel(d.priority)}</span>
                 {d.type && <span className="chip mini">{d.type}</span>}
                 <span className="chip mini">{estimateLabel(d.estimate)}</span>
                 {!isReady(t) && <span className="chip mini flag">not filled out</span>}
+                <ExternalLinks url={t.externalUrl} chip />
               </div>
               <div className="small dim">
                 {d.dueDate ? `due ${d.dueDate}` : d.noHardDate ? "no hard date" : "no date yet"} · score {d.score}
@@ -328,15 +403,31 @@ function Column({
                   {d.flags.map((f) => <span className="chip mini flag" key={f}>{f}</span>)}
                 </div>
               )}
-              <select value={t.sprint ?? ""} onChange={(e) => onMove(t.id, e.target.value || null)}
-                      aria-label={`release for ${d.name}`}>
-                <option value="">not scheduled</option>
-                {store.settings.sprints.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
-              </select>
+              <div className="card-ctl">
+                <select value={t.sprint ?? ""} onChange={(e) => onMove(t.id, e.target.value || null)}
+                        aria-label={`release for ${d.name}`}>
+                  <option value="">not scheduled</option>
+                  {store.settings.sprints.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
+                </select>
+                <button className="mini" onClick={() => onComplete(t.id)}
+                        aria-label={`${ticketLabel(t)} already complete`}>already complete</button>
+              </div>
             </div>
           );
         })}
-        {tickets.length === 0 && continuing.length === 0 && <div className="dim small empty-mini">empty</div>}
+        {done.map((t) => (
+          <div className="tcard done" key={`d${t.id}`}>
+            <button className="tname" onClick={() => onEdit(t)}>{ticketLabel(t)} · {t.name}</button>
+            <div className="chips small">
+              <span className="chip mini">done</span>
+              {t.projects.map((p) => <span className="chip mini" key={p}>{p}</span>)}
+              <span className="chip mini">{estimateLabel(t.estimate)}</span>
+              <ExternalLinks url={t.externalUrl} chip />
+            </div>
+            <div className="small dim">{t.closed ? `done ${t.closed}` : "done"}</div>
+          </div>
+        ))}
+        {tickets.length === 0 && continuing.length === 0 && done.length === 0 && <div className="dim small empty-mini">empty</div>}
       </div>
     </div>
   );

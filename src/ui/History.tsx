@@ -16,13 +16,12 @@ interface Props {
   onSaveFile: () => void;
   onLoadFile: () => void;
   onDownload: () => void;
-  onReset: () => void;
   fileMode: boolean;
   status: string;
 }
 
 export default function History({
-  store, onRevert, onSaveFile, onLoadFile, onDownload, onReset, fileMode, status,
+  store, onRevert, onSaveFile, onLoadFile, onDownload, fileMode, status,
 }: Props) {
   const items = store.history.map((s, i) => ({ ...s, index: i })).reverse();
 
@@ -30,19 +29,19 @@ export default function History({
     <div>
       <div className="toolbar">
         <button onClick={onSaveFile}>Save to file</button>
-        <button onClick={onLoadFile}>Load from file</button>
-        <button onClick={onDownload}>Download JSON</button>
+        <button onClick={onLoadFile}
+                title="Replace the whole register with a Full backup you pick. History cannot undo it, so the register it replaces is kept as a file first">
+          Restore a backup
+        </button>
+        <button onClick={onDownload}>Download backup</button>
         <div className="spacer" />
         <span className="dim small">{status}</span>
-        <button className="dim" onClick={onReset} title="Replace the register with the demo data — revertible">
-          Reset to demo data
-        </button>
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="dim small">
           {fileMode
-            ? "A local file endpoint is available, so this data is also written to the register file (data/register.json unless ASK_TRIAGE_DATA_FILE says otherwise). That file is untracked, so it is the only copy: download a JSON copy to keep a backup."
+            ? "A local file endpoint is available, so this data is also written to the register file (data/register.json unless ASK_TRIAGE_DATA_FILE says otherwise). That file is untracked, so it is the only copy: download a backup to keep a copy."
             : "No file endpoint here (static build), so this data lives in this browser and in whatever you download or save yourself."}
         </div>
       </div>
@@ -79,7 +78,8 @@ export default function History({
       <div className="dim small" style={{ marginTop: 12 }}>
         Reverting restores tickets and settings. It does not rewrite the decision log — that
         stays an append-only record of what was decided at the time. A revert is itself
-        recorded, so it can be undone too.
+        recorded, so it can be undone too. Restoring a backup is the exception: it replaces
+        everything here, so the register it replaced is kept as a file instead.
       </div>
     </div>
   );

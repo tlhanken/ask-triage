@@ -6,8 +6,8 @@
 import { isReady } from "./assess";
 import { DEFAULT_REVISIT_WEEKS, iso, revisitInWeeks, revisitIsDue } from "./dates";
 import { hasShipped, releaseOrder } from "./releases";
-import { type DecisionAction, label, type Settings, type Ticket } from "./schema";
-import { type Decision, patchTicket, type Store, updateTicket } from "./store";
+import { type DecisionAction, isOpen, type Settings, type Ticket, ticketLabel } from "./schema";
+import { closeRankGaps, type Decision, patchTicket, type Store, updateTicket } from "./store";
 
 /** Deferred work returns on the weekly revisit day — see REVISIT_WEEKDAY. */
 export function defaultRevisit(now = new Date()): string {
@@ -65,7 +65,7 @@ export function recordDecision(
     id: s.nextDecisionId,
     at: now.toISOString(),
     ticketId: prev.id,
-    ticketLabel: `${label(prev.id)} — ${prev.name}`,
+    ticketLabel: `${ticketLabel(prev)} — ${prev.name}`,
     projects: [...prev.projects],
     action,
     reason,
@@ -74,7 +74,25 @@ export function recordDecision(
   };
   const tickets = s.tickets.slice();
   tickets[idx] = next;
-  return { ...s, tickets, decisions: [...s.decisions, decision], nextDecisionId: s.nextDecisionId + 1 };
+  const out = { ...s, tickets, decisions: [...s.decisions, decision], nextDecisionId: s.nextDecisionId + 1 };
+  return isOpen(next) ? out : closeRankGaps(out);
+}
+
+/**
+ * Close a ticket as already complete: done, at once, with no reason to give. By
+ * default it stays where it is: work in a release is listed there as done, since
+ * the release is where its effort went; work in none is complete with no release.
+ * `release` closes it in a given release instead: a name to record it done there
+ * (finished in v0.24, though deferred or never placed), or null for none (dropped
+ * on the Complete, no release column). An unknown release name changes nothing.
+ * The decision names the release it was closed in.
+ */
+export function markAlreadyComplete(s: Store, id: number, now = new Date(), release?: string | null): Store {
+  const t = s.tickets.find((x) => x.id === id);
+  if (!t || !isOpen(t)) return s;
+  if (release && !s.settings.sprints.some((sp) => sp.name === release)) return s;
+  const placed = release !== undefined && release !== t.sprint ? updateTicket(s, id, { sprint: release }, now) : s;
+  return recordDecision(placed, id, "Done", "already complete", null, now);
 }
 
 /**

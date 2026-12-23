@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { derive } from "./assess";
-import { BACKGROUND_FIELDS, CORE_FIELDS, DEFAULT_PROJECTS, matchProjects, OPTIONAL_FIELDS, PROJECT_SUGGESTION_CAP } from "./schema";
+import { BACKGROUND_FIELDS, CORE_FIELDS, DEFAULT_PROJECTS, editableFields, matchProjects, OPTIONAL_FIELDS, PROJECT_SUGGESTION_CAP } from "./schema";
 import { blankTicket, freshStore } from "./store";
 import { freezeClock, isoFromNow, mk } from "./test-fixtures";
 
@@ -25,6 +25,14 @@ describe("field discipline", () => {
     for (const gone of ["owner", "ownerType", "size", "nextAction", "externalKey", "expectedDurations"]) {
       expect(keys).not.toContain(gone);
     }
+  });
+
+  it("an editor save writes core and optional fields only, never background", () => {
+    const t = mk({ sprint: "v0.24", state: "Committed", rank: 3, notes: "n" });
+    const out = editableFields(t);
+    expect(Object.keys(out).sort()).toEqual([...CORE_FIELDS, ...OPTIONAL_FIELDS].sort());
+    for (const f of BACKGROUND_FIELDS) expect(out).not.toHaveProperty(f);
+    expect(out.notes).toBe("n");
   });
 
   it("flags a ticket whose ship release ships after its due date", () => {
