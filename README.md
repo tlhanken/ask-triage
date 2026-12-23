@@ -39,6 +39,9 @@ editing it. Every setting is optional:
     ASK_TRIAGE_HOST        Which address to listen on. 0.0.0.0 listens on every
                            interface, e.g. to reach it over Tailscale.
                            Default: localhost only
+    ASK_TRIAGE_ALLOWED_HOSTS
+                           Host names the app is opened by, besides localhost and
+                           IP addresses, comma separated. Default: none
     ASK_TRIAGE_PORT        Which port, for both dev and preview. If the port is
                            busy, the server refuses to start rather than picking
                            another. Default: 5173 for dev, 4173 for preview
@@ -49,10 +52,10 @@ A variable set in the shell wins over the file, for a one-off:
 
 **`ASK_TRIAGE_HOST=0.0.0.0` has no login.** Anyone who can reach the port can
 read and edit the register. Only expose it on a network you trust, such as a
-tailnet, and prefer `serve` to `dev` there. Open it from another machine by IP
-address: the register is not served to a host name other than `localhost` or the
-one set here, so that another site cannot reach it by pointing its own name at
-your machine.
+tailnet, and prefer `serve` to `dev` there. To open it by a host name, list that
+name in `ASK_TRIAGE_ALLOWED_HOSTS`: otherwise only `localhost` and IP addresses
+are answered, so that another site cannot reach the register by pointing its own
+name at your machine.
 
 The planning settings (release capacity, sprint length, throughput, flag
 thresholds, scoring weights) are not in this file. They are stored inside the

@@ -1900,9 +1900,9 @@ portal or issue link ending in that key. Other links SHALL be stored as typed.
 
 ### Requirement: The register is served only through its endpoint, to a known host
 
-The endpoint SHALL answer only a request addressed to localhost, an IP address or
-the configured host, and SHALL refuse a body over 20 MB. The dev server SHALL NOT
-serve the register file or its copies.
+The endpoint SHALL answer only a request addressed to localhost, an IP address, the
+configured listen address or a configured allowed host name, and SHALL refuse a
+body over 20 MB. The dev server SHALL NOT serve the register file or its copies.
 
 #### Scenario: Another site's name
 
@@ -1913,6 +1913,11 @@ serve the register file or its copies.
 
 - WHEN the register file is asked for by path from the dev server
 - THEN it is refused
+
+#### Scenario: A server opened by its name
+
+- WHEN that name is configured as an allowed host
+- THEN the app loads and saves under it
 
 ### Requirement: Ticket text cannot run
 

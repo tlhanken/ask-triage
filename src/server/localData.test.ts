@@ -380,7 +380,11 @@ describe("who the endpoint answers", () => {
     }
     expect(knownHost("evil.example:5173")).toBe(false);
     expect(knownHost("")).toBe(false);
-    expect(knownHost("box.example:5173", "box.example")).toBe(true);
+    expect(knownHost("box.example:5173", ["box.example"])).toBe(true);
+    expect(knownHost("a.team.example", [".team.example"])).toBe(true);
+    expect(knownHost("team.example:80", [".team.example"])).toBe(true);
+    expect(knownHost("evilteam.example", [".team.example"])).toBe(false);
+    expect(knownHost("a.box.example", ["box.example"])).toBe(false);
   });
 });
 

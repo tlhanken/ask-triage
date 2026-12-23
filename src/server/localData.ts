@@ -32,15 +32,19 @@ export const MAX_BYTES = 20 * 1024 * 1024;
  * Is the request addressed to this machine by a name that cannot be borrowed? A page on
  * another site can point its own domain at this address (DNS rebinding) and then
  * read and write as if it were the app. That needs a domain name, so only an IP
- * address, localhost or the configured host is answered. Vite has this check too,
- * but plugin middleware runs before it.
+ * address, localhost or a configured name is answered. Vite has this check too,
+ * but plugin middleware runs before it. A configured name starting with "."
+ * covers its subdomains, as Vite reads it.
  */
-export function knownHost(host: string, configured?: string): boolean {
+export function knownHost(host: string, configured: string[] = []): boolean {
   if (!URL.canParse(`http://${host}`)) return false;
   const name = new URL(`http://${host}`).hostname;
   const bare = name.replace(/^\[|\]$/g, "");
   return isIP(bare) !== 0 || name === "localhost" || name.endsWith(".localhost") ||
-    (!!configured && name === configured.toLowerCase());
+    configured.some((c) => {
+      const want = c.toLowerCase();
+      return name === want || (want.startsWith(".") && (name === want.slice(1) || name.endsWith(want)));
+    });
 }
 
 /**
@@ -200,7 +204,6 @@ async function writeAtomically(file: string, body: string): Promise<void> {
   }
 }
 
-/** The middleware, exported so it can be driven directly in tests. */
 /** Is `file` somewhere under `dir`? A folder whose name only starts with ".." is under it. */
 export function isWithin(dir: string, file: string): boolean {
   const rel = nodePath.relative(nodePath.resolve(dir), nodePath.resolve(file));
@@ -208,7 +211,8 @@ export function isWithin(dir: string, file: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(rel);
 }
 
-export function localDataFile(file = nodePath.resolve(process.cwd(), "data/register.json"), host?: string) {
+/** The middleware, exported so it can be driven directly in tests. */
+export function localDataFile(file = nodePath.resolve(process.cwd(), "data/register.json"), hosts: string[] = []) {
   // Serialize POST read-check-write cycles so two concurrent saves with the same
   // If-Match ETag cannot both pass decideVersion and overwrite each other.
   let writeQueue: Promise<void> = Promise.resolve();
@@ -218,10 +222,10 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
     if (path !== ENDPOINT) return next();
 
     res.setHeader("cache-control", "no-store");
-    if (!knownHost(header(req, "host"), host)) {
+    if (!knownHost(header(req, "host"), hosts)) {
       res.statusCode = 403;
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ ok: false, reason: "refused: open the app by localhost or an IP address" }));
+      res.end(JSON.stringify({ ok: false, reason: "refused: open the app by localhost or an IP address, or add this name to ASK_TRIAGE_ALLOWED_HOSTS" }));
       return;
     }
 

@@ -32,7 +32,10 @@ export default defineConfig(({ mode }) => {
     }
   }
   const registerName = dataFile ? nodePath.parse(dataFile).name : "register";
+  // Names a server is reached by, beyond localhost and IP addresses.
+  const allowedHosts = (env.ASK_TRIAGE_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
   const server = {
+    allowedHosts,
     host: env.ASK_TRIAGE_HOST || undefined,   // unset: localhost only
     port,                                     // unset: Vite's 5173 (dev) / 4173 (preview)
     strictPort: port !== undefined,           // a chosen port is not silently swapped
@@ -42,7 +45,7 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
-    plugins: [react(), localDataFile(dataFile, server.host)],
+    plugins: [react(), localDataFile(dataFile, [...allowedHosts, ...(server.host ? [server.host] : [])])],
     server,
     preview: server,
     test: {
