@@ -3,7 +3,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { freshStore, serialize, STORE_VERSION } from "../domain/store";
-import { backupPath, decideVersion, decideWrite, etagOf, isWithin, knownHost, localDataFile, MAX_BYTES } from "./localData";
+import { backupPath, decideVersion, decideWrite, etagOf, hostList, isWithin, knownHost, localDataFile, MAX_BYTES } from "./localData";
 
 /** A real register with n tickets, so the server's validator (the app's own) accepts it. */
 const register = (n: number, version: number = STORE_VERSION): string => {
@@ -374,6 +374,12 @@ describe("backupPath", () => {
 });
 
 describe("who the endpoint answers", () => {
+  it("reads a list of names, and refuses one that would allow any", () => {
+    expect(hostList(" a.example, ,.team.example ")).toEqual(["a.example", ".team.example"]);
+    expect(hostList()).toEqual([]);
+    for (const bad of [".", "a.example,.."]) expect(() => hostList(bad)).toThrow(/would allow any/);
+  });
+
   it("knows localhost, IP addresses and the configured host, and no other name", () => {
     for (const h of ["localhost:5173", "127.0.0.1:5173", "[::1]:5173", "100.64.0.1:5173", "app.localhost"]) {
       expect(knownHost(h)).toBe(true);
@@ -389,6 +395,19 @@ describe("who the endpoint answers", () => {
 });
 
 describe("a register inside a served folder", () => {
+  it("is recognised through a linked folder", async () => {
+    const dir = await fs.mkdtemp(nodePath.join(os.tmpdir(), "ask-triage-link-"));
+    try {
+      const served = nodePath.join(dir, "public");
+      await fs.mkdir(served);
+      const link = nodePath.join(dir, "elsewhere");
+      await fs.symlink(served, link, "junction");     // the type matters on Windows only
+      expect(isWithin(served, nodePath.join(link, "r.json"))).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("is recognised, even in a folder whose name starts with two dots", () => {
     expect(isWithin("public", "public/r.json")).toBe(true);
     expect(isWithin("public", "public/..old/r.json")).toBe(true);

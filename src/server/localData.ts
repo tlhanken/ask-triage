@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import nodePath from "node:path";
 import { readStore } from "../domain/store";
@@ -27,6 +27,14 @@ const ENDPOINT = "/__data";
 
 /** Far above any real register; stops a request from filling memory or the disk. */
 export const MAX_BYTES = 20 * 1024 * 1024;
+
+/** The names in ASK_TRIAGE_ALLOWED_HOSTS. A bare "." is refused: it matches any name
+ *  written with a trailing dot, so every site's. */
+export function hostList(value = ""): string[] {
+  const names = value.split(",").map((h) => h.trim()).filter(Boolean);
+  if (names.some((h) => /^\.+$/.test(h))) throw new Error('ASK_TRIAGE_ALLOWED_HOSTS must name hosts; "." would allow any');
+  return names;
+}
 
 /**
  * Is the request addressed to this machine by a name that cannot be borrowed? A page on
@@ -204,9 +212,20 @@ async function writeAtomically(file: string, body: string): Promise<void> {
   }
 }
 
+/** Where a path really leads, through links and junctions, though it may not exist yet. */
+function realPath(path: string): string {
+  const full = nodePath.resolve(path);
+  try {
+    return realpathSync.native(full);
+  } catch {
+    const up = nodePath.dirname(full);
+    return up === full ? full : nodePath.join(realPath(up), nodePath.basename(full));
+  }
+}
+
 /** Is `file` somewhere under `dir`? A folder whose name only starts with ".." is under it. */
 export function isWithin(dir: string, file: string): boolean {
-  const rel = nodePath.relative(nodePath.resolve(dir), nodePath.resolve(file));
+  const rel = nodePath.relative(realPath(dir), realPath(file));
   // An absolute answer means another drive.
   return rel !== ".." && !rel.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(rel);
 }

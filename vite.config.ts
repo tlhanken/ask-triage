@@ -2,7 +2,7 @@ import nodePath from "node:path";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
-import { isWithin, localDataFile } from "./src/server/localData";
+import { hostList, isWithin, localDataFile } from "./src/server/localData";
 
 /**
  * Local-file persistence, dev and preview servers only. A static build has no
@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => {
   }
   const registerName = dataFile ? nodePath.parse(dataFile).name : "register";
   // Names a server is reached by, beyond localhost and IP addresses.
-  const allowedHosts = (env.ASK_TRIAGE_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+  const allowedHosts = hostList(env.ASK_TRIAGE_ALLOWED_HOSTS);
   const server = {
     allowedHosts,
     host: env.ASK_TRIAGE_HOST || undefined,   // unset: localhost only
