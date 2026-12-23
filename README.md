@@ -49,7 +49,10 @@ A variable set in the shell wins over the file, for a one-off:
 
 **`ASK_TRIAGE_HOST=0.0.0.0` has no login.** Anyone who can reach the port can
 read and edit the register. Only expose it on a network you trust, such as a
-tailnet.
+tailnet, and prefer `serve` to `dev` there. Open it from another machine by IP
+address: the register is not served to a host name other than `localhost` or the
+one set here, so that another site cannot reach it by pointing its own name at
+your machine.
 
 The planning settings (release capacity, sprint length, throughput, flag
 thresholds, scoring weights) are not in this file. They are stored inside the
@@ -113,40 +116,107 @@ When a save changes the register's format version, the server first keeps the ol
 file beside it as `register.v<old>.<timestamp>.json` and never touches it again.
 Delete those copies once the new format is trusted.
 
+Restoring a backup, or saving over a conflict, keeps the replaced file as
+`register.replaced.<timestamp>.json` in the same place. These are never cleaned
+up either; to go back to one, load it with "Restore a backup".
+
 The file also carries the last 25 changes, which is what the History tab reverts
 with. Each records only what its change touched, and a revert steps back from the
 current register, so the history stays small however many tickets there are.
 
 ## The screens
 
-    Plan       Three steps, each a queue that empties. The header counts them.
+    Plan       Four steps. The header counts what each holds. Steps 1 to 3
+               share two filter menus beside the step tabs: Type (one or several,
+               or "no type" in Fill out) and Project (one, all, or "no project",
+               searchable), kept as you move
+               between them, so work can be vetted, ranked and scheduled one type
+               or one project at a time.
                1 Fill out   one ticket at a time: its missing priority, type,
                             estimate or due date are edited on the card. Filling
-                            the last one accepts it. Decline, defer and block live
-                            here; deferred and blocked work comes back first.
-               2 Schedule   the release board. Ready work on the left; drag it into
-                            a release, or let auto-optimize propose and explain.
-               3 Check      what is going wrong per release, and close-out for
+                            the last one accepts it. Decline, defer, block and
+                            "already complete" live here; deferred and blocked work
+                            comes back first. A missing project or summary can be
+                            set on the card too; neither holds a ticket back.
+               2 Prioritize filled-out work, ranked by hand. Unranked work comes
+                            in a rough sort (by priority, or biggest effort first,
+                            cross-functional — most projects touched — score or
+                            due date) and stays until it is ranked or set
+                            aside. Drag it into the ranking, or use r / t / [ / ] /
+                            u. A line marks where room in the open releases runs
+                            out, so the top of the ranking is what to schedule.
+                            Under a filter there is still one ranking across
+                            everything; rank numbers are the place in the whole of it.
+               3 Schedule   the release board. Ranked work on the left, most
+                            important first; drag it into a release, or let
+                            auto-optimize place it in rank order and explain.
+                            The filter narrows the left column only.
+                            Cards link to their external ticket. "Already
+                            complete" on a card closes it where it is: in a
+                            release it stays there, done. Dropping a card on the
+                            Complete, no release column closes it out of any
+                            release. Work done in a release stays on its column,
+                            greyed, as the record of what it shipped, and its
+                            effort still counts toward that release. Click a
+                            release's name for its dates and capacity.
+               4 Check      what is going wrong per release, and close-out for
                             releases that shipped with work still open.
+    Ticket     Click any ticket to edit it. Paste a CUST link as copied from
+    editor     Outlook: it is unwrapped and stored as the plain Revel link.
+               When several CUST tickets are the same issue, put them all in
+               the link field, one per line, its own first: the ticket keeps
+               its first name and shows every link.
+               Its release can be changed there, and it can be closed as
+               already complete in a release you choose (its own, or one it
+               was finished in while deferred); both act at once and are kept
+               when you save. This works from the Register too.
     Projects   The project list (search, create, rename, remove) beside the
                selected project's open tickets by due date. Dates are edited in
-               the row, with a fit warning in Check's words.
-    Register   Everything, filterable and sortable.
-    Decisions  What was decided, exportable as markdown, CSV or JSON.
-    History    Every change, revertible. A revert is itself recorded.
+               the row, with a fit warning in Check's words. "No project" lists
+               the open tickets that belong to none.
+    Register   Everything, filterable and sortable (Projects sorts widest reach
+               first). "Needs a CUST ticket" lists the
+               open asks that have no Revel ticket yet.
+    Decisions  What was decided, and the per-project view, to copy or print.
+    History    Every change, revertible. A revert is itself recorded. "Restore
+               a backup" replaces the whole register (tickets, decisions and
+               history) with a Full backup you pick. History cannot undo that,
+               so the register it replaces is kept first: beside the register
+               file, or downloaded when there is no server. It refuses the JSON
+               report, an empty backup, and a register with unsaved changes.
+               There is no reset to demo data. "Save to file" over a conflict
+               keeps the file it replaces too.
+
+Export, in the header, downloads from any tab: the decision summary and the
+project view (.md), every ticket (.csv), a readable report of tickets, settings
+and decisions (.json, which the app cannot load back), and the full backup
+(the register with its history, which loads back in). In the report and the CSV,
+`place` is where a ticket sits (a release, Ready to schedule, To rank, Fill out,
+or its state) and `rank` is its number there as the app shows it.
 
 ## Conventions worth knowing
 
 - **The unit is the ask**, not the project. A project is a tag on the ask.
+- **A ticket is named by its Revel key** (CUST-9001) once it has one. TKT-## means
+  no Revel ticket exists yet, so one still needs filing. TKT-## is also the app's
+  permanent id underneath, so a ticket gaining its key stays the same ticket.
+- **Priorities**, most important first: Bug fix (something shipped is broken),
+  Critical, Should, Nice-to-have. Bug fix and Critical are both urgent.
 - **Blank until chosen.** Priority, type, estimate and due date start unset, and
   "no hard date" is a choice of its own. A default never stands in for a decision.
 - **Ready to schedule** means priority, type, estimate, and a date or no hard date.
   Project, summary and stakeholders are nudges, never gates.
 - **Every stored field must drive** a decision, a flag, a score term or a view.
   Fields that only restate other data are derived on read instead.
+- **Effort is in FTE-sprints**: one person for one sprint. An estimate is any
+  number above zero (0.5 is half a sprint, 2 is two), and release capacity is in
+  the same unit — roughly the people on the release. Every release holds the
+  default from Settings (3) unless it sets its own: click the release's name on
+  Schedule.
 - **Work spans releases.** A ticket stores the release it ships in; an estimate of
-  N sprints occupies the N releases ending there, in ship-date order, and costs one
-  unit in each. A release is full when its load reaches capacity.
+  N FTE-sprints occupies N releases (rounded up) ending there, in ship-date order,
+  and spends its estimate evenly across them. A release is full when its load
+  reaches capacity. Work done there still counts: the people were spent on it.
 - **The current release is derived**: the earliest that has neither shipped nor
   frozen. Nothing stores it.
 - **Deferred work returns on Mondays**, so revisits arrive as one batch with the
@@ -159,8 +229,8 @@ current register, so the history stays small however many tickets there are.
 
 ## Not done yet
 
-- Capacity is one number per release. Type is required so that per-team capacity
-  (Driver, Server, …) can be added without another migration.
+- Capacity is one number per release, not per team. Type is required so that
+  per-team capacity (Driver, Server, Hardware, …) can be added without another migration.
 - A register larger than about 60KB is not flushed when a tab closes (browsers cap
   `keepalive` requests), so a change made in its last 600ms stays in browser
   storage only.

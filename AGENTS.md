@@ -11,6 +11,14 @@ All four must pass. CI runs the same. `just check` runs the same four.
 
 ## Rules
 
+- **Never put register data in the repo. The repo is public.** Nothing from
+  `data/`, the running app, email, Jira or a conversation about real work goes into
+  code, comments, tests, specs, proposals, docs, commit messages or branch names:
+  no ticket keys, names, summaries, notes, decisions, people, links, or a real
+  ticket's status, effort or release. Describe the behaviour, not the ticket that
+  showed it. Invent every example, with keys from CUST-9000 up.
+  `src/privacy.test.ts` checks files against the live register; it cannot check
+  commit messages or paraphrases, so read your diff for them.
 - **Pure domain.** Logic goes in `src/domain/`, as functions that take a store and
   return a new one, or the same one when nothing changed. No React, DOM,
   `localStorage` or `fetch` there; lint enforces it.

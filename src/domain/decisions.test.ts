@@ -98,10 +98,10 @@ describe("deferred work comes back", () => {
     expect(fillOutQueue(s, new Date(2026, 9, 26)).map((x) => x.ticket.id)).not.toContain(1);
     const back = fillOutQueue(s, new Date(2026, 10, 2));
     expect(back[0]).toMatchObject({ ticket: { id: 1, state: "Blocked" }, returned: { reason: "waiting on partner sizing" } });
-    // taking it on clears it: it is ready, so it moves to Schedule
+    // taking it on clears it: it is ready and still ranked, so it returns to Schedule
     s = recordDecision(s, 1, "Accept", "", null, new Date(2026, 10, 2));
     expect(fillOutQueue(s, new Date(2026, 10, 2)).map((x) => x.ticket.id)).not.toContain(1);
-    expect(scheduleQueue(s, new Date(2026, 10, 2)).map((t) => t.id)).toContain(1);
+    expect(scheduleQueue(s).map((t) => t.id)).toContain(1);
   });
 
   it("reports the most recent defer, so deferring again pushes the date out", () => {

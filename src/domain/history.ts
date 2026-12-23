@@ -5,7 +5,7 @@
 import { iso } from "./dates";
 import { findSprint, isFrozen } from "./releases";
 import { type Settings, type Ticket } from "./schema";
-import { clone, type Snapshot, type Store } from "./store";
+import { clone, type Decision, type Snapshot, type Store, validSettings, validTicket } from "./store";
 
 // ---------------------------------------------------------------- history
 
@@ -38,7 +38,9 @@ export function recordChange(
   const beforeOrder = before.tickets.map((t) => t.id);
   const orderChanged = !same(beforeOrder, after.tickets.map((t) => t.id));
   const settingsChanged = !same(before.settings, after.settings);
-  if (Object.keys(tickets).length === 0 && !orderChanged && !settingsChanged) return null;
+  // Deferring again on the revisit day changes no ticket, only the log.
+  const decided = after.decisions.length > before.decisions.length;
+  if (Object.keys(tickets).length === 0 && !orderChanged && !settingsChanged && !decided) return null;
 
   return {
     at: now.toISOString(),
@@ -47,6 +49,7 @@ export function recordChange(
     ...(orderChanged ? { order: beforeOrder } : {}),
     ...(settingsChanged ? { settings: structuredClone(before.settings) } : {}),
     ...(op ? { op } : {}),
+    ...(decided ? { decided: before.nextDecisionId } : {}),
   };
 }
 
@@ -71,15 +74,19 @@ export function withHistory(
 }
 
 /** Is this a history entry this version can apply? Checked before a revert uses it,
- *  so a damaged entry fails the revert instead of applying part of it. */
-function readableEntry(h: unknown): h is Snapshot {
+ *  so a damaged entry fails the revert instead of applying part of it, or putting
+ *  back a ticket or settings that no load path would read. */
+function readableEntry(h: unknown, nextTicketId: number): h is Snapshot {
   const e = h as Snapshot;
   if (!e || typeof e.label !== "string" || !e.tickets || typeof e.tickets !== "object") return false;
   for (const [id, t] of Object.entries(e.tickets)) {
-    if (t !== null && (typeof t !== "object" || t.id !== Number(id) || !Array.isArray(t.projects))) return false;
+    if (t !== null && !(validTicket(t, nextTicketId) && t.id === Number(id))) return false;
   }
-  if (e.order !== undefined && !(Array.isArray(e.order) && e.order.every((x) => typeof x === "number"))) return false;
-  if (e.settings !== undefined && !(e.settings && Array.isArray(e.settings.sprints))) return false;
+  // A repeated id would put the same ticket in the register twice.
+  if (e.order !== undefined && !(Array.isArray(e.order) && e.order.every((x) => typeof x === "number") && new Set(e.order).size === e.order.length)) return false;
+  // Loading repairs a missing project list; a revert applies the settings as they are.
+  if (e.settings !== undefined && !(validSettings(e.settings) && Array.isArray(e.settings.projects) && e.settings.projects.every((p) => typeof p === "string"))) return false;
+  if (e.decided !== undefined && typeof e.decided !== "number") return false;
   return true;
 }
 
@@ -104,7 +111,7 @@ export function planRevert(s: Store, index: number): RevertPlan {
 
   for (let i = s.history.length - 1; i >= index; i--) {
     const h = s.history[i];
-    if (!readableEntry(h)) {
+    if (!readableEntry(h, s.nextTicketId)) {
       return { ok: false, reason: `the history entry "${(h as { label?: string })?.label ?? i}" cannot be read, so nothing was reverted` };
     }
     for (const [key, t] of Object.entries(h.tickets)) {
@@ -160,5 +167,28 @@ export function revertTo(s: Store, index: number, now = new Date()): Store {
   const plan = planRevert(s, index);
   if (!plan.ok) return s;
   return withHistory(s, `revert to before "${plan.label}"`,
-    (cur) => ({ ...cur, tickets: plan.tickets, settings: plan.settings }), now);
+    (cur) => {
+      // The first decision logged by any of the changes being undone.
+      const since = Math.min(...s.history.slice(index).map((h) => h.decided ?? Infinity));
+      return restateSetAside({ ...cur, tickets: plan.tickets, settings: plan.settings }, since, now);
+    }, now);
+}
+
+/**
+ * A revisit date is read from the latest defer or block in the log. When a revert
+ * undoes a later one, the earlier one is logged again, so its date is current. The
+ * log is only ever added to.
+ */
+function restateSetAside(s: Store, since: number, now: Date): Store {
+  const again: Decision[] = [];
+  for (const t of s.tickets) {
+    if (t.state !== "Deferred" && t.state !== "Blocked") continue;
+    const set = s.decisions.filter((d) => d.ticketId === t.id && (d.action === "Defer" || d.action === "Block"));
+    const kept = set.filter((d) => d.id < since).pop();
+    if (kept && set[set.length - 1].id >= since) {
+      again.push({ ...kept, id: s.nextDecisionId + again.length, at: now.toISOString(), restated: true });
+    }
+  }
+  if (!again.length) return s;
+  return { ...s, decisions: [...s.decisions, ...again], nextDecisionId: s.nextDecisionId + again.length };
 }

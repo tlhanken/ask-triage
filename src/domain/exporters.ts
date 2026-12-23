@@ -1,13 +1,14 @@
 import { derive, type DerivedTicket } from "./assess";
 import { iso } from "./dates";
+import { places } from "./pipeline";
 import { currentRelease } from "./releases";
-import { externalLabel, isOpen, type ProjectId } from "./schema";
+import { externalLabel, externalLinks, isOpen, type ProjectId, ticketLabel } from "./schema";
 import { type Decision, type Store } from "./store";
 
 /** Export paths: a markdown summary for updating people, plus CSV/JSON. */
 
 export function decisionsToMarkdown(s: Store, now = new Date()): string {
-  const d: Decision[] = s.decisions;
+  const d: Decision[] = s.decisions.filter((x) => !x.restated);
   const by = (a: string) => d.filter((x) => x.action === a);
   const L: string[] = [];
   const cur = currentRelease(s.settings, now);
@@ -29,7 +30,10 @@ export function decisionsToMarkdown(s: Store, now = new Date()): string {
 
   const revisit = (x: Decision) => (x.revisit ? ` (revisit ${x.revisit})` : "");
   section("Accepted", "Accept", (x) => (x.sprint ? `ships in ${x.sprint}.` : "ready to schedule."));
-  section("Done", "Done", (x) => (x.sprint ? `shipped in ${x.sprint}.` : "done."));
+  // Already complete was finished, not shipped at close-out; it still names its release.
+  section("Done", "Done", (x) => (x.reason === "already complete"
+    ? `already complete${x.sprint ? ` in ${x.sprint}` : ""}.`
+    : x.sprint ? `shipped in ${x.sprint}.` : "done."));
   section("Carried over", "Carry over", (x) => `now ships in ${x.sprint}.`);
   section("Back to backlog", "Unschedule", (x) => x.reason || "back to backlog");
   section("Deferred", "Defer", (x) => `${x.reason}${revisit(x)}`);
@@ -51,7 +55,7 @@ export function projectsToMarkdown(s: Store, now = new Date()): string {
     L.push(`## ${p} (${rows.length} open)`);
     for (const t of rows) {
       const d = derive(t, s.settings, now);
-      const ext = externalLabel(d.externalUrl);
+      const ext = externalLinks(d.externalUrl).map(externalLabel).join(", ");
       L.push(`- **${d.name}** — ${d.state}${d.dueDate ? `, due ${d.dueDate}` : ""}` +
              `${d.sprint ? `, ${d.sprint}` : ""}${ext ? ` (${ext})` : ""}`);
     }
@@ -60,35 +64,56 @@ export function projectsToMarkdown(s: Store, now = new Date()): string {
   return L.join("\n");
 }
 
+/** place and rank as in the JSON report: where the screens show a ticket, and its number
+ *  there. The stored rank is left out, since it also counts scheduled work. */
 export function registerToCsv(s: Store, now = new Date()): string {
   const cols = ["id", "name", "summary", "projects", "priority", "type", "stakeholders", "notes", "estimate",
-    "state", "opened", "dueDate", "noHardDate", "sprint", "planned", "carryovers", "lastTouched", "closed",
+    "state", "opened", "dueDate", "noHardDate", "sprint", "planned", "carryovers", "lastTouched", "closed", "place", "rank",
     "score", "flags", "externalUrl"];
   const q = (v: unknown): string => {
-    const t = v === null || v === undefined ? "" : String(v);
+    const raw = v === null || v === undefined ? "" : String(v);
+    // A spreadsheet runs text starting like this as a formula; the quote keeps it text.
+    const t = typeof v === "string" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
     return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
+  const where = places(s, now);
   const rows = s.tickets.map((t) => {
     const d: DerivedTicket = derive(t, s.settings, now);
+    const p = where.get(t.id)!;
     return [d.id, d.name, d.summary, d.projects.join("; "), d.priority ?? "", d.type ?? "", d.stakeholders.join("; "), d.notes,
       d.estimate ?? "", d.state, d.opened, d.dueDate, d.noHardDate ? "yes" : "", d.sprint, d.planned, d.carryovers,
-      d.lastTouched, d.closed, d.score, d.flags.join("|"), d.externalUrl]
+      d.lastTouched, d.closed, p.place, p.rank, d.score, d.flags.join("|"), d.externalUrl]
       .map(q).join(",");
   });
   return [cols.join(","), ...rows].join("\n");
 }
 
+/**
+ * A self-describing snapshot for reading outside the app: each ticket carries its
+ * name (CUST-9006 or TKT-90), where it sits and its number there, as the screens show
+ * them, and its derived fields. The stored rank is left out: it also counts
+ * scheduled work, so it does not match what anyone sees. Not a backup, since it
+ * leaves out the history and the app cannot load it.
+ */
 export function toJson(s: Store, now = new Date()): string {
+  const where = places(s, now);
+  const decisions = s.decisions.filter((d) => !d.restated);
   return JSON.stringify(
     {
+      about: "Priority tracker report. Read-only: the app cannot load it; the Full backup is the file that loads back. " +
+        "place is where a ticket sits (a release, Ready to schedule, To rank, Fill out, or its state); " +
+        "rank is its number there as the app shows it, 1 = top, null where that place has no order.",
       exportedAt: now.toISOString(),
       settings: s.settings,
-      tickets: s.tickets.map((t) => derive(t, s.settings, now)),
-      decisions: s.decisions,
+      tickets: s.tickets.map((t) => {
+        const { rank: _stored, ...d } = derive(t, s.settings, now);
+        return { key: ticketLabel(t), ...where.get(t.id)!, ...d };
+      }),
+      decisions,
       stats: {
         total: s.tickets.length,
         open: s.tickets.filter(isOpen).length,
-        decisions: s.decisions.length,
+        decisions: decisions.length,
       },
     },
     null,

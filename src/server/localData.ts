@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { isIP } from "node:net";
 import nodePath from "node:path";
+import { readStore } from "../domain/store";
 
 /**
  * Local-file persistence for the dev and preview servers. A static build has no
@@ -22,6 +24,24 @@ export interface WriteDecision {
 }
 
 const ENDPOINT = "/__data";
+
+/** Far above any real register; stops a request from filling memory or the disk. */
+export const MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Is the request addressed to this machine by a name that cannot be borrowed? A page on
+ * another site can point its own domain at this address (DNS rebinding) and then
+ * read and write as if it were the app. That needs a domain name, so only an IP
+ * address, localhost or the configured host is answered. Vite has this check too,
+ * but plugin middleware runs before it.
+ */
+export function knownHost(host: string, configured?: string): boolean {
+  if (!URL.canParse(`http://${host}`)) return false;
+  const name = new URL(`http://${host}`).hostname;
+  const bare = name.replace(/^\[|\]$/g, "");
+  return isIP(bare) !== 0 || name === "localhost" || name.endsWith(".localhost") ||
+    (!!configured && name === configured.toLowerCase());
+}
 
 /**
  * The version of a register file: a hash of its bytes, quoted as an HTTP entity tag.
@@ -51,8 +71,12 @@ const ticketCount = (raw: string): number | null => {
 };
 
 /**
- * Refuse a write that would replace a register containing tickets with one
- * containing none, or that is not a register at all.
+ * Refuse a write that is not a register this version of the app can read, or that
+ * would replace a register containing tickets with one containing none.
+ *
+ * The incoming register is checked by the app's own readStore, so the file can only
+ * ever hold what every load path accepts: a malformed write would otherwise land on
+ * disk and then be refused by every tab that tried to open it.
  *
  * An empty write can never establish anything: the app's own startup ignores an
  * empty file, and its fresh state always carries the seed. So a zero-ticket
@@ -60,12 +84,12 @@ const ticketCount = (raw: string): number | null => {
  * is lose the record.
  */
 export function decideWrite(existingRaw: string | null, incomingRaw: string): WriteDecision {
-  const incoming = ticketCount(incomingRaw);
+  const incoming = readStore(incomingRaw)?.tickets.length ?? null;
   const existing = existingRaw === null ? 0 : ticketCount(existingRaw);
   const existingTickets = existing ?? 0;
 
   if (incoming === null) {
-    return { allow: false, reason: "refused: that is not a register for this app", existingTickets, incomingTickets: 0 };
+    return { allow: false, reason: "refused: that is not a register this version of the app can read", existingTickets, incomingTickets: 0 };
   }
   if (existing !== null && existing > 0 && incoming === 0) {
     return {
@@ -102,17 +126,20 @@ export function decideVersion(existingRaw: string | null, ifMatch: string): { al
 }
 
 /**
- * Where to keep the old file when a write changes the register's format version.
+ * Where to keep the old file when a write changes the register's format version,
+ * or when a restore or an overwrite replaces it.
  *
  * The register is untracked, so a format change that went wrong would have no commit
- * to fall back on. The old file is copied beside the register, named for the format
- * it was in and when it was replaced, and never touched again.
+ * to fall back on, and History cannot undo a restore. The old file is copied beside
+ * the register, named for why it was kept (its format, or "replaced") and when it
+ * was replaced, and never touched again.
  */
-export function backupPath(file: string, version: number | null, now = new Date()): string {
+export function backupPath(file: string, version: number | null | "replaced", now = new Date()): string {
   const dir = nodePath.dirname(file);
   const base = nodePath.basename(file, nodePath.extname(file));
   const stamp = now.toISOString().replace(/[:.]/g, "-");
-  return nodePath.join(dir, `${base}.v${version ?? "unknown"}.${stamp}.json`);
+  const why = version === "replaced" ? version : `v${version ?? "unknown"}`;
+  return nodePath.join(dir, `${base}.${why}.${stamp}.json`);
 }
 
 interface Req {
@@ -174,7 +201,14 @@ async function writeAtomically(file: string, body: string): Promise<void> {
 }
 
 /** The middleware, exported so it can be driven directly in tests. */
-export function localDataFile(file = nodePath.resolve(process.cwd(), "data/register.json")) {
+/** Is `file` somewhere under `dir`? A folder whose name only starts with ".." is under it. */
+export function isWithin(dir: string, file: string): boolean {
+  const rel = nodePath.relative(nodePath.resolve(dir), nodePath.resolve(file));
+  // An absolute answer means another drive.
+  return rel !== ".." && !rel.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(rel);
+}
+
+export function localDataFile(file = nodePath.resolve(process.cwd(), "data/register.json"), host?: string) {
   // Serialize POST read-check-write cycles so two concurrent saves with the same
   // If-Match ETag cannot both pass decideVersion and overwrite each other.
   let writeQueue: Promise<void> = Promise.resolve();
@@ -182,6 +216,14 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
   const handler = (req: Req, res: Res, next: Next): void => {
     const path = (req.url ?? "").split("?")[0];
     if (path !== ENDPOINT) return next();
+
+    res.setHeader("cache-control", "no-store");
+    if (!knownHost(header(req, "host"), host)) {
+      res.statusCode = 403;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: false, reason: "refused: open the app by localhost or an IP address" }));
+      return;
+    }
 
     if (req.method === "GET" || req.method === "HEAD") {
       fs.readFile(file, "utf8")
@@ -214,15 +256,32 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
     }
 
     const chunks: Buffer[] = [];
+    let size = 0;
     req.on("data", (chunk) => {
-      if (chunk !== undefined && chunk !== null) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
-      }
+      if (chunk === undefined || chunk === null || size > MAX_BYTES) return;
+      const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      size += part.length;
+      if (size <= MAX_BYTES) { chunks.push(part); return; }
+      chunks.length = 0;
+      res.statusCode = 413;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: false, reason: "refused: that is too large to be a register" }));
     });
     req.on("end", () => {
+      if (size > MAX_BYTES) return;
       const body = Buffer.concat(chunks).toString("utf8");
       const run = async () => {
-        const existing = await fs.readFile(file, "utf8").catch(() => null);
+        let existing: string | null = null;
+        try {
+          existing = await fs.readFile(file, "utf8");
+        } catch (err: unknown) {
+          // Only a missing file may be created. One that cannot be read is not replaced.
+          if ((err as { code?: string }).code !== "ENOENT") {
+            res.statusCode = 500;
+            res.end(JSON.stringify({ ok: false, reason: "the register file could not be read, so nothing was written" }));
+            return;
+          }
+        }
         const refuse = (reason: string, stale: boolean) => {
           res.statusCode = 409;                 // conflict: nothing was written
           res.setHeader("content-type", "application/json");
@@ -234,15 +293,25 @@ export function localDataFile(file = nodePath.resolve(process.cwd(), "data/regis
         if (!verdict.allow) return refuse(verdict.reason ?? "refused", false);
         try {
           let backup: string | undefined;
+          let kept: string | undefined;
           if (existing !== null && formatVersion(existing) !== formatVersion(body)) {
             backup = backupPath(file, formatVersion(existing));
             await writeAtomically(backup, existing);
+          }
+          // A restore, or a deliberate overwrite, replaces the whole file and History cannot
+          // undo it, so the old one is kept first. Without that copy, nothing is written.
+          if (existing !== null && header(req, "x-keep-current") && !backup) {
+            kept = backupPath(file, "replaced");
+            await writeAtomically(kept, existing);
           }
           await writeAtomically(file, body);
           const etag = etagOf(body);
           res.setHeader("content-type", "application/json");
           res.setHeader("etag", etag);
-          res.end(JSON.stringify({ ok: true, file, etag, tickets: verdict.incomingTickets, ...(backup ? { backup } : {}) }));
+          res.end(JSON.stringify({
+            ok: true, file, etag, tickets: verdict.incomingTickets,
+            ...(backup ? { backup } : {}), ...(backup || kept ? { kept: kept ?? backup } : {}),
+          }));
         } catch (err: unknown) {
           res.statusCode = 500;
           res.end(JSON.stringify({ ok: false, error: String(err) }));

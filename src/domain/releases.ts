@@ -4,7 +4,7 @@
  * scheduled work (ships late, starts too late).
  */
 import { addDays, daysSince, daysUntil, iso, parseDate } from "./dates";
-import { isOpen, type Settings, type Sprint, type Ticket } from "./schema";
+import { isOpen, roundUnits, type Settings, type Sprint, type Ticket } from "./schema";
 
 /** The default release plan. v0.23 is current: it freezes soon and ships in two weeks. */
 export function defaultSprints(now = new Date()): Sprint[] {
@@ -12,7 +12,7 @@ export function defaultSprints(now = new Date()): Sprint[] {
     ["v0.25", 42, 56], ["v0.24", 28, 42], ["v0.23", 5, 14], ["v0.22", -9, 0], ["v0.21", -23, -14],
   ];
   return plan.map(([name, freezeIn, releaseIn]) => ({
-    name, freeze: iso(addDays(now, freezeIn)), release: iso(addDays(now, releaseIn)),
+    name, freeze: iso(addDays(now, freezeIn)), release: iso(addDays(now, releaseIn)), capacity: null,
   }));
 }
 
@@ -38,42 +38,83 @@ export function releaseOrder(sprints: Sprint[]): Sprint[] {
 export interface Span {
   /** The releases the ticket occupies, in ship order, ending where it ships. */
   releases: string[];
-  /** How many more releases the estimate needs than exist before the ship release. */
+  /** How many more releases the span needs than exist before the ship release. */
   short: number;
 }
 
 /**
- * The releases a scheduled ticket occupies: as many as its estimate, ending at the
- * one it ships in. A ticket with no estimate yet spans just its ship release.
+ * The releases a scheduled ticket occupies: its estimate rounded up to whole
+ * sprints, ending at the one it ships in. One person is assumed, so 2.5 FTE-sprints
+ * takes three sprints of calendar time. A ticket with no estimate yet spans just
+ * its ship release.
  */
 export function spanOf(t: Ticket, s: Settings): Span {
   if (!t.sprint) return { releases: [], short: 0 };
   const order = releaseOrder(s.sprints).map((x) => x.name);
   const at = order.indexOf(t.sprint);
   if (at < 0) return { releases: [], short: 0 };
-  const n = t.estimate ?? 1;
+  const n = spanLength(t.estimate);
   const start = at - n + 1;
   return { releases: order.slice(Math.max(0, start), at + 1), short: Math.max(0, -start) };
 }
 
+/** Releases an estimate occupies: whole sprints, at least one. */
+export const spanLength = (estimate: number | null): number => Math.max(1, Math.ceil(estimate ?? 1));
+
 /**
- * A release's load, in WORK UNITS: one for each open ticket whose span includes it.
+ * FTE-sprints a ticket costs in each release it spans: its estimate spread evenly.
+ * A whole estimate of N costs exactly 1 in each of N releases; 0.5 costs 0.5 in one.
+ */
+export const costPerRelease = (estimate: number | null): number => (estimate ?? 1) / spanLength(estimate);
+
+/**
+ * Work that uses a release's capacity: open work, and work done there, since the
+ * people were spent on it either way. Declined work is left out: it was not done.
+ */
+const usesCapacity = (t: Ticket): boolean => isOpen(t) || t.state === "Done";
+
+/**
+ * A release's load before rounding. Anything that adds to a load adds to this and
+ * rounds once, so fractions cannot drift apart between screens. A span cut short by
+ * the first release still spends the whole estimate, in the releases it has.
+ */
+export function rawLoad(tickets: Ticket[], release: string, s: Settings): number {
+  return tickets.filter(usesCapacity).reduce((n, t) => {
+    const span = spanOf(t, s).releases;
+    return span.includes(release) ? n + (t.estimate ?? 1) / span.length : n;
+  }, 0);
+}
+
+/**
+ * A release's load, in FTE-SPRINTS: what each ticket whose span includes it
+ * spends there, counting work already done as well as work still open.
  *
- * A ticket that takes three sprints occupies three releases and costs one unit in
- * each, rather than three units in the release it ships in and none before.
+ * A ticket of three FTE-sprints occupies three releases and costs one in each,
+ * rather than three in the release it ships in and none before.
  */
 export function loadUnits(tickets: Ticket[], release: string, s: Settings): number {
-  return tickets.filter((t) => isOpen(t) && spanOf(t, s).releases.includes(release)).length;
+  return settleLoad(rawLoad(tickets, release, s));
 }
+
+/** A raw load as shown and compared. Snapped first, so the order the shares were
+ *  added in cannot tip a half one way or the other. */
+export const settleLoad = (raw: number): number => roundUnits(Math.round(raw * 1e6) / 1e6);
+
+/** Capacity left after a raw load: negative is over. The board and auto-optimize both ask this. */
+export const roomFor = (capacity: number, raw: number): number => roundUnits(capacity - settleLoad(raw)) + 0;   // + 0: never -0
 
 export type FillState = "room" | "full" | "over";
 
-/** How full a release is against its capacity, in work units. */
+/** What a release can hold, in FTE-sprints: its own capacity, or the default. */
+export const capacityOf = (s: Settings, release: string | null): number =>
+  findSprint(s, release)?.capacity ?? s.commitTargetPerSprint;
+
+/** How full a release is against its capacity, in FTE-sprints. */
 export function fillState(
   tickets: Ticket[], release: string, s: Settings,
 ): { load: number; room: number; state: FillState } {
   const load = loadUnits(tickets, release, s);
-  const room = s.commitTargetPerSprint - load;
+  const room = roomFor(capacityOf(s, release), load);
   return { load, room, state: room < 0 ? "over" : room === 0 ? "full" : "room" };
 }
 
@@ -83,6 +124,14 @@ export const findSprint = (s: Settings, name: string | null): Sprint | undefined
 /** Frozen: the freeze date has arrived, so new scope is a deliberate decision. */
 export const isFrozen = (sp: Sprint | undefined, now = new Date()): boolean =>
   !!sp && sp.freeze !== null && daysSince(sp.freeze, now)! >= 0;
+
+/** What to say when work is put in a frozen release: allowed, and reported. null if it is not frozen. */
+export function freezeNotice(sp: Sprint | undefined, now = new Date()): string | null {
+  if (!sp || !isFrozen(sp, now)) return null;
+  const after = daysSince(sp.freeze!, now) ?? 0;
+  const ago = after > 0 ? `, ${after} day${after === 1 ? "" : "s"} ago` : ", today";
+  return `${sp.name} froze on ${sp.freeze}${ago}. This is scope after freeze.`;
+}
 
 /** Shipped: the release date has arrived. */
 export const hasShipped = (sp: Sprint | undefined, now = new Date()): boolean =>

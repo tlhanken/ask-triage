@@ -2,7 +2,7 @@ import nodePath from "node:path";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
-import { localDataFile } from "./src/server/localData";
+import { isWithin, localDataFile } from "./src/server/localData";
 
 /**
  * Local-file persistence, dev and preview servers only. A static build has no
@@ -23,17 +23,26 @@ export default defineConfig(({ mode }) => {
   if (port !== undefined && !Number.isInteger(port)) {
     throw new Error(`ASK_TRIAGE_PORT must be a port number, not "${env.ASK_TRIAGE_PORT}"`);
   }
+  const dataFile = env.ASK_TRIAGE_DATA_FILE
+    ? nodePath.resolve(process.cwd(), env.ASK_TRIAGE_DATA_FILE)
+    : undefined;                              // unset: data/register.json
+  for (const dir of ["public", "dist"]) {
+    if (dataFile && isWithin(dir, dataFile)) {
+      throw new Error(`ASK_TRIAGE_DATA_FILE must not be in ${dir}/, which is served as is`);
+    }
+  }
+  const registerName = dataFile ? nodePath.parse(dataFile).name : "register";
   const server = {
     host: env.ASK_TRIAGE_HOST || undefined,   // unset: localhost only
     port,                                     // unset: Vite's 5173 (dev) / 4173 (preview)
     strictPort: port !== undefined,           // a chosen port is not silently swapped
+    // The dev server serves files from the repo; the register and its copies are
+    // only for /__data. The first four are Vite's own defaults, which this replaces.
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/data/**", `${registerName}.*json*`] },
   };
-  const dataFile = env.ASK_TRIAGE_DATA_FILE
-    ? nodePath.resolve(process.cwd(), env.ASK_TRIAGE_DATA_FILE)
-    : undefined;                              // unset: data/register.json
 
   return {
-    plugins: [react(), localDataFile(dataFile)],
+    plugins: [react(), localDataFile(dataFile, server.host)],
     server,
     preview: server,
     test: {

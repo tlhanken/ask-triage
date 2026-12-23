@@ -3,21 +3,25 @@ import { parseDate } from "./dates";
 import { findSprint, hasShipped, isFrozen, loadUnits, startsTooLate } from "./releases";
 import { type Sprint } from "./schema";
 import { revertTo, slippedIn, withHistory } from "./history";
-import { applyPlan, explainPlan, fillReleaseDates, optimizePlan } from "./optimize";
-import { addSprint, freshStore, moveTicketToSprint, type Store, updateSprint, updateTicket } from "./store";
-import { NOW, freezeClock, mk, readyStore } from "./test-fixtures";
+import { applyPlan, explainPlan, fillReleaseDates, optimizePlan, sameMoves } from "./optimize";
+import { rankedQueue, rankTicket, unrankTicket } from "./prioritize";
+import { addSprint, freshStore, moveTicketToSprint, removeSprint, type Store, updateSprint, updateTicket } from "./store";
+import { NOW, freezeClock, mk, readyStore, unrankedStore } from "./test-fixtures";
 
 freezeClock();
 
 describe("auto-optimize", () => {
-  it("only proposes for ready, open tickets that have no release", () => {
+  it("only proposes for ranked, ready, open tickets that have no release", () => {
     let s = moveTicketToSprint(readyStore(), 1, "v0.24", NOW);
     s = updateTicket(s, 2, { estimate: null }, NOW);              // not ready any more
+    s = unrankTicket(s, 3, NOW);                                   // back in Prioritize
     const plan = optimizePlan(s, NOW).moves;
     expect(plan.map((m) => m.id)).not.toContain(1);
     expect(plan.map((m) => m.id)).not.toContain(2);
+    expect(plan.map((m) => m.id)).not.toContain(3);
     for (const m of plan) expect(s.tickets.find((t) => t.id === m.id)!.sprint).toBeNull();
     expect(optimizePlan(freshStore(), NOW).candidates).toBe(0);    // nothing in the seed is ready
+    expect(optimizePlan(unrankedStore(), NOW).candidates).toBe(0); // ready, but nobody ranked it
   });
 
   it("never proposes a span that includes a release that has already shipped", () => {
@@ -42,7 +46,7 @@ describe("auto-optimize", () => {
       settings: { ...s.settings, commitTargetPerSprint: 1 },
       tickets: [
         { ...mk({ id: 100, estimate: 1, state: "Committed", sprint: "v0.23", priority: "Should", type: "Driver" }), noHardDate: true },
-        { ...mk({ id: 101, estimate: 2, state: "New", sprint: null, priority: "Should", type: "Driver" }), noHardDate: true },
+        { ...mk({ id: 101, estimate: 2, state: "New", sprint: null, priority: "Should", type: "Driver", rank: 1 }), noHardDate: true },
       ],
     };
     const move = optimizePlan(tight, NOW).moves.find((m) => m.id === 101)!;
@@ -54,21 +58,59 @@ describe("auto-optimize", () => {
     const s = freshStore();
     const r = optimizePlan({
       ...s,
-      tickets: [{ ...mk({ id: 100, estimate: 4, priority: "Should", type: "Driver" }), noHardDate: true }],
+      tickets: [{ ...mk({ id: 100, estimate: 4, priority: "Should", type: "Driver", rank: 1 }), noHardDate: true }],
     }, NOW);
     expect(r.moves).toEqual([]);
     expect(r.tooBig).toBe(1);
-    expect(explainPlan(r)).toMatch(/longer than the releases left/);
+    expect(explainPlan(r)).toMatch(/too big for the releases left/);
   });
 
-  it("places dated work before undated work", () => {
-    const s = readyStore();
+  it("packs fractional work into one release by effort, not by count", () => {
+    const s = freshStore();
+    const halves: Store = {
+      ...s,
+      settings: { ...s.settings, commitTargetPerSprint: 1 },
+      tickets: [1, 2, 3].map((i) => ({ ...mk({ id: 100 + i, estimate: 0.5, priority: "Should", type: "Driver", rank: i }), noHardDate: true })),
+    };
+    const moves = optimizePlan(halves, NOW).moves;
+    // Two halves fill the first open release (v0.23); the third goes to the next.
+    expect(moves.map((m) => m.to)).toEqual(["v0.23", "v0.23", "v0.24"]);
+    expect(moves[0].reason).toMatch(/0\.5 FTE-sprints/);
+  });
+
+  it("fills each release to its own capacity", () => {
+    const s = freshStore();
+    const own: Store = {
+      ...s,
+      settings: {
+        ...s.settings,
+        commitTargetPerSprint: 1,
+        sprints: s.settings.sprints.map((sp) => (sp.name === "v0.23" ? { ...sp, capacity: 2 } : sp)),
+      },
+      tickets: [1, 2, 3].map((i) => ({ ...mk({ id: 100 + i, estimate: 1, priority: "Should", type: "Driver", rank: i }), noHardDate: true })),
+    };
+    // v0.23 holds two of its own; the third falls to v0.24 at the default of 1.
+    expect(optimizePlan(own, NOW).moves.map((m) => m.to)).toEqual(["v0.23", "v0.23", "v0.24"]);
+  });
+
+  it("a ticket needing more per release than any release holds is too big", () => {
+    const s = freshStore();
+    const r = optimizePlan({
+      ...s,
+      settings: { ...s.settings, commitTargetPerSprint: 0.5 },
+      tickets: [{ ...mk({ id: 100, estimate: 1, priority: "Should", type: "Driver", rank: 1 }), noHardDate: true }],
+    }, NOW);
+    expect(r.tooBig).toBe(1);
+  });
+
+  it("places work in rank order, so the top of the ranking gets the earliest room", () => {
+    let s = readyStore();
+    const last = s.tickets[s.tickets.length - 1].id;
+    s = rankTicket(s, last, 0, NOW);                                // ranked first by hand
+    s = { ...s, settings: { ...s.settings, commitTargetPerSprint: 1 } };
     const plan = optimizePlan(s, NOW).moves;
-    const dated = plan.map((m) => Boolean(s.tickets.find((t) => t.id === m.id)!.dueDate));
-    const firstUndated = dated.indexOf(false);
-    const lastDated = dated.lastIndexOf(true);
-    if (firstUndated !== -1 && lastDated !== -1) expect(firstUndated).toBeGreaterThan(lastDated);
-    expect(plan[0].reason).toMatch(/due \d{4}-\d{2}-\d{2}/);
+    expect(plan[0].id).toBe(last);
+    expect(plan.map((m) => m.id)).toEqual(rankedQueue(s).slice(0, plan.length).map((t) => t.id));
   });
 
   it("applying commits the moves and the whole batch is revertible", () => {
@@ -188,7 +230,7 @@ describe("release dates and feature freeze", () => {
     const r = optimizePlan({ ...s, tickets }, NOW);
     expect(r.moves).toEqual([]);
     expect(r.candidates).toBe(0);
-    expect(explainPlan(r)).toMatch(/no ready ticket is unscheduled/);
+    expect(explainPlan(r)).toMatch(/nothing ranked is waiting for a release/);
   });
 
   it("can fill in missing release dates on a cadence, oldest version first", () => {
@@ -285,5 +327,38 @@ describe("release dates and feature freeze", () => {
     const s = moveAt(frozenOn("2026-10-10"), new Date(2026, 9, 9, 23, 30));
     expect(new Date(2026, 9, 9, 23, 30).toISOString().slice(0, 10)).toBe("2026-10-10");
     expect(slippedIn(s, "v0.23", NOW)).toHaveLength(0);
+  });
+});
+
+describe("fractions are compared as the board shows them", () => {
+  it("does not fill a release past what the board would call its capacity", () => {
+    let s = readyStore(2.5);
+    for (const name of ["v0.23", "v0.24", "v0.25"]) s = updateSprint(s, name, { capacity: 2.49 });
+    s = applyPlan(s, optimizePlan(s, NOW).moves, NOW);
+    for (const name of ["v0.23", "v0.24", "v0.25"]) expect(loadUnits(s.tickets, name, s.settings)).toBeLessThanOrEqual(2.49);
+  });
+});
+
+describe("a proposal against a register that has changed", () => {
+  it("never moves work into a release that is gone", () => {
+    const s = readyStore();
+    const moves = optimizePlan(s, NOW).moves;
+    const without = removeSprint(s, moves[0].to, NOW);
+    expect(applyPlan(without, [moves[0]], NOW)).toBe(without);
+    expect(moveTicketToSprint(s, 1, "v9.99", NOW)).toBe(s);
+  });
+
+  it("can be told apart from the new one", () => {
+    const s = readyStore();
+    const moves = optimizePlan(s, NOW).moves;
+    expect(sameMoves(moves, optimizePlan(s, NOW).moves)).toBe(true);
+    expect(sameMoves(moves, optimizePlan(removeSprint(s, moves[0].to, NOW), NOW).moves)).toBe(false);
+  });
+});
+
+describe("a proposal whose warning has changed", () => {
+  it("is shown again before it is applied", () => {
+    const moves = optimizePlan(readyStore(), NOW).moves;
+    expect(sameMoves(moves, [{ ...moves[0], warning: "no release ships before its due date" }, ...moves.slice(1)])).toBe(false);
   });
 });

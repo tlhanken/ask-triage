@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
 import { derive } from "../domain/assess";
 import { revisitInWeeks } from "../domain/dates";
-import { DEFAULT_PROJECTS } from "../domain/schema";
+import { DEFAULT_PROJECTS, ticketLabel } from "../domain/schema";
 import { fillOutQueue } from "../domain/pipeline";
-import { freshStore, moveTicketToSprint, serialize, type Store } from "../domain/store";
-import { readyStore } from "../domain/test-fixtures";
+import { toJson } from "../domain/exporters";
+import { freshStore, moveTicketToSprint, readStore, serialize, type Store } from "../domain/store";
+import { readyStore, unrankedStore } from "../domain/test-fixtures";
 import { load, STORAGE_KEY } from "./persist";
 
 // Freeze the date so the seed, the release dates and "today" never drift apart.
@@ -19,12 +20,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const cols = () => Array.from(document.querySelectorAll(".col"));
+const cols = () => Array.from(document.querySelectorAll<HTMLElement>(".col"));
 /** Release columns title themselves with a button; the backlog uses a <b>. */
 const colTitle = (c: Element) =>
   (c.querySelector(".col-name") ?? c.querySelector(".col-head b"))?.textContent;
 const colByTitle = (title: string) => cols().find((c) => colTitle(c) === title);
 const READY = "Ready to schedule";
+const COMPLETE = "Complete, no release";
 
 /** Start the app from a given register, as if it had been saved in this browser. */
 const startWith = (s: Store) => { localStorage.setItem(STORAGE_KEY, serialize(s)); render(<App />); };
@@ -32,6 +34,15 @@ const toStep = (name: RegExp) => fireEvent.click(screen.getByRole("button", { na
 /** The Schedule step, starting from a filled-out register. */
 const openSchedule = (s: Store = readyStore()) => { startWith(s); toStep(/Schedule/); };
 
+/** Plan's filter menus: open one by its name, then pick an option by its label. */
+const filterButton = (name: "Type" | "Project") => screen.getByRole("button", { name: new RegExp(`^${name} filter:`) });
+function pickFilter(name: "Type" | "Project", option: RegExp) {
+  if (!screen.queryByRole("group", { name: `Filter by ${name.toLowerCase()}` })) fireEvent.click(filterButton(name));
+  const menu = screen.getByRole("group", { name: `Filter by ${name.toLowerCase()}` });
+  fireEvent.click(within(menu).getByLabelText(option));
+}
+const pickType = (option: RegExp) => pickFilter("Type", option);
+const pickProject = (option: RegExp) => pickFilter("Project", option);
 describe("plan: fill out", () => {
   it("opens on Plan, and the header counts the pipeline", () => {
     render(<App />);
@@ -39,7 +50,7 @@ describe("plan: fill out", () => {
     expect(screen.getAllByRole("button").filter((b) => b.closest("nav.tabs")).map((b) => b.textContent))
       .toEqual(["Plan", "Projects", "Register", "Decisions", "History"]);
     const n = freshStore().tickets.length;
-    expect(screen.getByLabelText("Pipeline").textContent).toContain(`${n} to fill out · 0 to schedule`);
+    expect(screen.getByLabelText("Pipeline").textContent).toContain(`${n} to fill out · 0 to rank · 0 to schedule`);
   });
 
   it("shows the top ticket with what it still needs, and why", () => {
@@ -54,7 +65,7 @@ describe("plan: fill out", () => {
     expect(screen.getByText(/cannot be given a span/)).toBeTruthy();
   });
 
-  it("filling the last field on the card moves the ticket to Schedule", () => {
+  it("filling the last field on the card moves the ticket to Prioritize, and ranking it to Schedule", () => {
     const s = freshStore();
     // one ticket missing only its estimate
     const t = { ...s.tickets[0], priority: "Critical" as const, type: "Server" as const, noHardDate: true, dueDate: null };
@@ -64,7 +75,10 @@ describe("plan: fill out", () => {
     fireEvent.change(est, { target: { value: "2" } });
     fireEvent.keyDown(est, { key: "Enter" });
     expect(screen.getByText(/Nothing to fill out/)).toBeTruthy();
-    expect(screen.getByLabelText("Pipeline").textContent).toContain("0 to fill out · 1 to schedule");
+    expect(screen.getByLabelText("Pipeline").textContent).toContain("0 to fill out · 1 to rank · 0 to schedule");
+    toStep(/Prioritize/);
+    fireEvent.click(within(screen.getByRole("region", { name: "Not ranked yet" })).getByRole("button", { name: /^rank$/ }));
+    expect(screen.getByLabelText("Pipeline").textContent).toContain("0 to rank · 1 to schedule");
     toStep(/Schedule/);
     expect(colByTitle(READY)!.textContent).toContain(t.name);
   });
@@ -132,20 +146,265 @@ describe("plan: fill out", () => {
     expect(screen.getByText(/^1 of \d+/)).toBeTruthy();
     expect(screen.queryByLabelText("Reason")).toBeNull();
   });
+
+  it("already complete closes the ticket at once and lists it on Schedule as done without a release", () => {
+    render(<App />);
+    const first = screen.getByRole("heading", { level: 2 }).textContent!;
+    const name = first.split(" · ")[1];
+    const n = freshStore().tickets.length;
+    fireEvent.click(screen.getByRole("button", { name: /already complete/i }));
+    expect(screen.queryByLabelText("Reason")).toBeNull();               // nothing to explain
+    expect(screen.getByRole("heading", { level: 2 }).textContent).not.toBe(first);
+    expect(screen.getByLabelText("Pipeline").textContent).toContain(`${n - 1} to fill out`);
+    toStep(/Schedule/);
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain(name);
+    fireEvent.click(screen.getByRole("button", { name: /^Decisions$/ }));
+    expect(screen.getAllByText(/already complete/).length).toBeGreaterThan(0);
+  });
+
+  it("c is the already-complete key", () => {
+    render(<App />);
+    const first = screen.getByRole("heading", { level: 2 }).textContent;
+    fireEvent.keyDown(window, { key: "c" });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).not.toBe(first);
+  });
+
+  it("sets project and summary on the card, without holding the ticket back", () => {
+    const s = freshStore();
+    const t = { ...s.tickets[0], projects: [], summary: "" };
+    startWith({ ...s, tickets: [t] });
+    const picker = screen.getByRole("combobox", { name: "Relevant projects" });
+    fireEvent.focus(picker);
+    fireEvent.click(within(screen.getByRole("listbox")).getAllByRole("option")[0]);       // Atlas
+    fireEvent.focus(picker);
+    fireEvent.click(within(screen.getByRole("listbox")).getAllByRole("option")[0]);       // Borealis: a second one
+    expect(screen.getByRole("button", { name: /Atlas ✕/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Borealis ✕/ })).toBeTruthy();
+    const summary = screen.getByLabelText("Summary");
+    fireEvent.change(summary, { target: { value: "  why it exists  " } });
+    fireEvent.blur(summary);
+    // still in Fill out: project and summary never gate scheduling
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(t.name);
+    fireEvent.click(screen.getByRole("button", { name: /^Projects$/ }));
+    const detail = screen.getByRole("region", { name: "Project detail" });
+    expect(within(detail).getAllByText(new RegExp(t.name)).length).toBeGreaterThan(0);  // on Atlas now
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    fireEvent.click(screen.getByText(t.name));
+    expect((screen.getByLabelText("Summary") as HTMLTextAreaElement).value).toBe("why it exists");
+  });
+
+  it("offers no project or summary fields once both are set", () => {
+    const s = freshStore();
+    startWith({ ...s, tickets: [{ ...s.tickets[0], projects: ["Atlas"], summary: "known", stakeholders: ["S"] }] });
+    expect(screen.queryByRole("combobox", { name: "Relevant projects" })).toBeNull();
+    expect(screen.queryByLabelText("Summary")).toBeNull();
+  });
+});
+
+describe("plan: prioritize", () => {
+  const ranked = () => screen.getByRole("region", { name: "Ranked" });
+  const unranked = () => screen.getByRole("region", { name: "Not ranked yet" });
+  const rows = (r: HTMLElement) => Array.from(r.querySelectorAll(".rank-row .tname")).map((b) => b.textContent ?? "");
+  const openPrioritize = (s: Store = unrankedStore()) => { startWith(s); toStep(/Prioritize/); };
+
+  it("is step 2 of four, between Fill out and Schedule", () => {
+    render(<App />);
+    expect(within(screen.getByLabelText("Plan steps")).getAllByRole("button").map((b) => b.textContent?.replace(/\s*\d+$/, "")))
+      .toEqual(["1 · Fill out", "2 · Prioritize", "3 · Schedule", "4 · Check"]);
+  });
+
+  it("lists unranked work by priority first, and re-sorts on request", () => {
+    let s = unrankedStore();
+    // Ticket 4 is the biggest; ticket 6 the only bug fix, so the default puts 6 first.
+    s = { ...s, tickets: s.tickets.map((t) => (t.id === 4 ? { ...t, estimate: 5 } : t.id === 6 ? { ...t, priority: "Bug fix" as const } : t)) };
+    openPrioritize(s);
+    expect(within(unranked()).getByRole("button", { name: "priority" }).getAttribute("aria-pressed")).toBe("true");
+    expect(rows(unranked())[0]).toContain(s.tickets.find((t) => t.id === 6)!.name);
+    fireEvent.click(within(unranked()).getByRole("button", { name: "biggest first" }));
+    expect(rows(unranked())[0]).toContain(s.tickets.find((t) => t.id === 4)!.name);
+    fireEvent.click(within(unranked()).getByRole("button", { name: "due date" }));
+    expect(within(unranked()).getByRole("button", { name: "due date" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("ranks with the buttons, reorders with the arrows, and each is in History", () => {
+    const s = unrankedStore();
+    openPrioritize(s);
+    const [a, b] = rows(unranked());
+    fireEvent.click(within(unranked()).getAllByRole("button", { name: /^rank$/ })[0]);       // a → 1
+    fireEvent.click(within(unranked()).getAllByRole("button", { name: /^rank$/ })[0]);       // b → 2
+    expect(rows(ranked())).toEqual([a, b]);
+    fireEvent.click(within(ranked()).getAllByRole("button", { name: /move .* up/ })[1]);     // b up
+    expect(rows(ranked())).toEqual([b, a]);
+    fireEvent.click(within(ranked()).getAllByRole("button", { name: "unrank" })[0]);
+    expect(rows(ranked())).toEqual([a]);
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    expect(screen.getAllByText(/^(rank|unrank) (CUST|TKT)-\d+/).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("drags an unranked ticket into place in the ranking", () => {
+    let s = unrankedStore();
+    for (const id of [1, 2]) s = { ...s, tickets: s.tickets.map((t) => (t.id === id ? { ...t, rank: id } : t)) };
+    openPrioritize(s);
+    const name = rows(unranked())[0];
+    const src = unranked().querySelector(".rank-row")!;
+    const target = ranked().querySelectorAll(".rank-row")[0];
+    fireEvent.dragStart(src);
+    fireEvent.dragOver(target);
+    fireEvent.drop(target);
+    expect(rows(ranked())[0]).toBe(name);
+    expect(rows(ranked())).toHaveLength(3);
+  });
+
+  it("drags a ranked ticket down, landing where it was dropped", () => {
+    let s = unrankedStore();
+    for (const id of [1, 2, 3]) s = { ...s, tickets: s.tickets.map((t) => (t.id === id ? { ...t, rank: id } : t)) };
+    openPrioritize(s);
+    const [first, second, third] = rows(ranked());
+    const items = ranked().querySelectorAll(".rank-row");
+    fireEvent.dragStart(items[0]);
+    fireEvent.dragOver(items[2]);
+    fireEvent.drop(items[2]);                                         // before the third
+    expect(rows(ranked())).toEqual([second, first, third]);
+  });
+
+  it("draws a line where the open releases run out of room", () => {
+    let s = unrankedStore(3);
+    s = { ...s, settings: { ...s.settings, commitTargetPerSprint: 1 } };
+    s = { ...s, tickets: s.tickets.map((t, i) => ({ ...t, rank: i + 1 })) };
+    openPrioritize(s);
+    expect(within(ranked()).getByRole("separator", { name: /Room runs out here/ })).toBeTruthy();
+  });
+
+  it("ranks the highlighted ticket with the keyboard", () => {
+    openPrioritize();
+    expect(rows(ranked())).toEqual([]);
+    fireEvent.keyDown(window, { key: "r" });
+    expect(rows(ranked())).toHaveLength(1);
+  });
+
+  it("filters by type, keeping each ticket's place in the whole ranking", () => {
+    let s = unrankedStore();
+    const types = ["Driver", "Front-end"] as const;
+    s = { ...s, tickets: s.tickets.map((t, i) => ({ ...t, type: types[i % 2], rank: i < 4 ? i + 1 : null })) };
+    openPrioritize(s);
+    pickType(/^Driver/);
+    const drivers = s.tickets.filter((t) => t.type === "Driver");
+    expect([...rows(ranked()), ...rows(unranked())]).toHaveLength(drivers.length);
+    expect(Array.from(ranked().querySelectorAll(".rank-no")).map((n) => n.textContent)).toEqual(["1", "3"]);
+    expect(screen.getByText(/hidden by the filter/)).toBeTruthy();
+    // ▼ on the first Driver moves it past the next Driver, not just past the hidden Front-end
+    fireEvent.click(within(ranked()).getAllByRole("button", { name: /move .* down/ })[0]);
+    expect(rows(ranked())[0]).toContain(drivers[1].name);
+    fireEvent.click(screen.getByRole("button", { name: "reset" }));
+    expect(rows(ranked())).toHaveLength(4);
+  });
+
+  it("can defer or close work from the unranked list", () => {
+    const s = unrankedStore();
+    openPrioritize(s);
+    const n = rows(unranked()).length;
+    fireEvent.click(within(unranked()).getAllByRole("button", { name: "defer" })[0]);
+    fireEvent.click(within(unranked()).getAllByRole("button", { name: "already complete" })[0]);
+    expect(rows(unranked())).toHaveLength(n - 2);
+  });
+});
+
+describe("plan: one type filter for steps 1 to 3", () => {
+  const pick = pickType;
+
+  it("narrows Fill out to one type, and offers 'no type' for work not typed yet", () => {
+    const s = freshStore();
+    startWith(s);
+    const q = fillOutQueue(s);
+    const drivers = q.filter((x) => x.ticket.type === "Driver");
+    expect(drivers.length).toBeGreaterThan(0);
+    pick(/^Driver/);
+    expect(screen.getByText(new RegExp(`^1 of ${drivers.length}`))).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(drivers[0].ticket.name);
+    expect(screen.getByText(/hidden by the filter/)).toBeTruthy();
+    pick(/^Driver/);                                  // off again: back to everything
+    pick(/^no type/);
+    expect(screen.getByRole("heading", { level: 2 }).textContent)
+      .toContain(q.find((x) => x.ticket.type === null)!.ticket.name);
+  });
+
+  it("shows each filter as one menu, summarising several types, with one reset", () => {
+    startWith(readyStore());
+    toStep(/Prioritize/);
+    expect(filterButton("Type").textContent).toMatch(/all types/);
+    expect(filterButton("Project").textContent).toMatch(/all projects/);
+    expect(screen.queryByRole("group", { name: "Filter by type" })).toBeNull();      // closed until asked
+    pick(/^Driver/);
+    pick(/^Server/);
+    expect(filterButton("Type").textContent).toMatch(/Driver \+1/);
+    fireEvent.keyDown(screen.getByRole("group", { name: "Filter by type" }), { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Filter by type" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Plan steps" })).toBeTruthy();     // Escape closed only the menu
+    fireEvent.click(screen.getByRole("button", { name: "reset" }));
+    expect(filterButton("Type").textContent).toMatch(/all types/);
+  });
+
+  it("says when a type has nothing to fill out", () => {
+    const s = freshStore();
+    startWith({ ...s, tickets: s.tickets.map((t) => (t.type === "Driver" ? { ...t, type: "Server" as const } : t)) });
+    pick(/^Driver/);
+    expect(screen.getByText(/Nothing matching the filter to fill out/)).toBeTruthy();
+  });
+
+  it("keeps the choice from step to step, and narrows only Schedule's ready column", () => {
+    const s = readyStore();
+    const types = ["Driver", "Front-end"] as const;
+    const typed = { ...s, tickets: s.tickets.map((t, i) => ({ ...t, type: types[i % 2] })) };
+    startWith(typed);
+    toStep(/Prioritize/);
+    pick(/^Driver/);
+    toStep(/Schedule/);
+    expect(filterButton("Type").textContent).toMatch(/Driver/);
+    const ready = colByTitle(READY)!;
+    const fe = typed.tickets.filter((t) => t.type === "Front-end");
+    for (const t of fe) expect(ready.textContent).not.toContain(t.name);
+    expect(ready.querySelectorAll(".tcard")).toHaveLength(typed.tickets.length - fe.length);
+  });
+
+  it("is not shown on Check", () => {
+    startWith(readyStore());
+    toStep(/Check/);
+    expect(screen.queryByRole("button", { name: /^Type filter/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Project filter/ })).toBeNull();
+  });
+
+  it("filters by project too, kept from step to step, with 'no project' for work on none", () => {
+    const s = readyStore();
+    const loose = s.tickets[0];
+    startWith({ ...s, tickets: s.tickets.map((t) => (t.id === loose.id ? { ...t, projects: [] } : t)) });
+    toStep(/Schedule/);
+    pickProject(/^Cinder/);
+    const cinder = s.tickets.filter((t) => t.id !== loose.id && t.projects.includes("Cinder"));
+    expect(colByTitle(READY)!.querySelectorAll(".tcard")).toHaveLength(cinder.length);
+    expect(screen.getByText(/hidden by the filter/)).toBeTruthy();
+    toStep(/Prioritize/);
+    expect(filterButton("Project").textContent).toMatch(/Cinder/);
+    pickProject(/^no project/);
+    toStep(/Schedule/);
+    expect(colByTitle(READY)!.querySelectorAll(".tcard")).toHaveLength(1);
+    expect(colByTitle(READY)!.textContent).toContain(loose.name);
+    pickProject(/^all projects/);
+    expect(colByTitle(READY)!.querySelectorAll(".tcard")).toHaveLength(s.tickets.length);
+  });
 });
 
 describe("plan: schedule", () => {
   it("shows ready work, then releases newest first", () => {
     openSchedule();
-    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.24", "v0.23", "v0.22", "v0.21"]);
+    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.24", "v0.23", "v0.22", "v0.21", COMPLETE]);
   });
 
   it("release columns can be reordered with the arrows", () => {
     openSchedule();
     fireEvent.click(screen.getByRole("button", { name: "move v0.23 left" }));
-    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.23", "v0.24", "v0.22", "v0.21"]);
+    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.23", "v0.24", "v0.22", "v0.21", COMPLETE]);
     fireEvent.click(screen.getByRole("button", { name: "move v0.23 right" }));
-    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.24", "v0.23", "v0.22", "v0.21"]);
+    expect(cols().map(colTitle)).toEqual([READY, "v0.25", "v0.24", "v0.23", "v0.22", "v0.21", COMPLETE]);
   });
 
   it("moving a ticket with the column selector moves it between releases", () => {
@@ -163,7 +422,7 @@ describe("plan: schedule", () => {
     const name = s.tickets.find((t) => t.id === 1)!.name;
     expect(colByTitle("v0.25")!.querySelector(".tcard")!.textContent).toContain(name);
     expect(colByTitle("v0.24")!.querySelector(".tcont")!.textContent).toMatch(/continuing → v0.25/);
-    expect(colByTitle("v0.24")!.textContent).toMatch(/1\/8 units/);
+    expect(colByTitle("v0.24")!.textContent).toMatch(/1\/3 FTE-sprints/);
     expect(colByTitle("v0.24")!.querySelector(".empty-mini")).toBeNull();
   });
 
@@ -172,6 +431,135 @@ describe("plan: schedule", () => {
     fireEvent.change(screen.getByPlaceholderText(/add release/i), { target: { value: "v0.26" } });
     fireEvent.submit(screen.getByPlaceholderText(/add release/i).closest("form")!);
     expect(colByTitle("v0.26")).toBeTruthy();
+  });
+
+  it("a card's external ticket is a link that opens in a new tab, not the editor", () => {
+    const s = readyStore();
+    const url = s.tickets.find((t) => t.externalUrl)!.externalUrl!;
+    openSchedule(s);
+    const link = colByTitle(READY)!.querySelector<HTMLAnchorElement>(`a[href="${url}"]`)!;
+    expect(link.textContent).toContain(url.split("/").pop());
+    expect(link.target).toBe("_blank");
+    fireEvent.click(link);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a card shows every external ticket it holds, each a link", () => {
+    const s = readyStore();
+    const portal = "https://partnerco.atlassian.net/servicedesk/customer/portal/1/";
+    const both = { ...s, tickets: s.tickets.map((t) => (t.id === 2 ? { ...t, externalUrl: `${portal}CUST-9003\n${portal}CUST-9004` } : t)) };
+    openSchedule(both);
+    const card = Array.from(colByTitle(READY)!.querySelectorAll(".tcard")).find((c) => c.textContent!.includes("CUST-9004"))!;
+    const links = Array.from(card.querySelectorAll<HTMLAnchorElement>("a.ext"));
+    expect(links.map((a) => a.href)).toEqual([`${portal}CUST-9003`, `${portal}CUST-9004`]);
+    expect(links.map((a) => a.textContent)).toEqual(["CUST-9003 ↗", "CUST-9004 ↗"]);
+  });
+
+  it("shows the complete column empty, ready to drop on, until something is complete without a release", () => {
+    openSchedule();
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain("nothing yet");
+  });
+
+  it("closes a card as already complete with its button: in a release it stays there, done", () => {
+    let s = readyStore();
+    s = moveTicketToSprint(s, 2, "v0.24");
+    openSchedule(s);
+    const inRelease = s.tickets.find((t) => t.id === 2)!;
+    fireEvent.click(within(colByTitle("v0.24")!).getByRole("button", { name: /already complete/ }));
+    expect(colByTitle("v0.24")!.textContent).toContain(inRelease.name);
+    expect(colByTitle("v0.24")!.textContent).toMatch(/1 done/);
+    expect(within(colByTitle("v0.24")!).queryByRole("button", { name: /already complete/ })).toBeNull();
+    expect(screen.getByLabelText("Complete, no release").textContent).not.toContain(inRelease.name);
+    const ready = colByTitle(READY)!;
+    const name = ready.querySelector(".tname")!.textContent!;
+    fireEvent.click(within(ready).getAllByRole("button", { name: /already complete/ })[0]);
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain(name);
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    expect(screen.getAllByText(/^already complete (CUST|TKT)-\d+$/)).toHaveLength(2);
+  });
+
+  it("closes a card as already complete when it is dropped on the complete column", () => {
+    openSchedule();
+    const card = colByTitle(READY)!.querySelector(".tcard")!;
+    const name = card.querySelector(".tname")!.textContent!;
+    fireEvent.dragStart(card);
+    fireEvent.drop(screen.getByLabelText("Complete, no release").querySelector(".col-body")!);
+    expect(colByTitle(READY)!.textContent).not.toContain(name);
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain(name);
+  });
+
+  it("takes a card out of its release when it is dropped on the complete column", () => {
+    const s = moveTicketToSprint(readyStore(), 2, "v0.24");
+    openSchedule(s);
+    const name = s.tickets.find((t) => t.id === 2)!.name;
+    fireEvent.dragStart(colByTitle("v0.24")!.querySelector(".tcard")!);
+    fireEvent.drop(screen.getByLabelText("Complete, no release").querySelector(".col-body")!);
+    expect(colByTitle("v0.24")!.textContent).not.toContain(name);
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain(name);
+  });
+});
+
+describe("ticket dialog: release and close", () => {
+  const dialog = () => screen.getByRole("dialog");
+
+  it("moves the ticket between releases at once, and Save keeps the move", () => {
+    const s = readyStore();
+    openSchedule(s);
+    const t = s.tickets[0];
+    fireEvent.click(within(colByTitle(READY)!).getByRole("button", { name: t.name }));
+    fireEvent.change(within(dialog()).getByLabelText("Ships in"), { target: { value: "v0.24" } });
+    expect(colByTitle("v0.24")!.textContent).toContain(t.name);           // already moved, dialog still open
+    fireEvent.change(within(dialog()).getByLabelText(/^Name/), { target: { value: `${t.name} (edited)` } });
+    fireEvent.click(within(dialog()).getByRole("button", { name: /save ticket/i }));
+    expect(colByTitle("v0.24")!.textContent).toContain(`${t.name} (edited)`); // the save did not undo the move
+  });
+
+  it("closes the ticket as already complete, and then shows it closed", () => {
+    const s = readyStore();
+    openSchedule(s);
+    const t = s.tickets[0];
+    fireEvent.click(within(colByTitle(READY)!).getByRole("button", { name: t.name }));
+    fireEvent.click(within(dialog()).getByRole("button", { name: "already complete" }));
+    expect(within(dialog()).queryByLabelText("Ships in")).toBeNull();
+    expect(dialog().textContent).toMatch(/done/);
+    fireEvent.click(within(dialog()).getByRole("button", { name: /save ticket/i }));
+    expect(screen.getByLabelText("Complete, no release").textContent).toContain(t.name);
+  });
+
+  it("offers no release choice for set-aside work, only closing it", () => {
+    const s = readyStore();
+    startWith({ ...s, tickets: s.tickets.map((t, i) => (i === 0 ? { ...t, state: "Deferred" as const } : t)) });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    fireEvent.click(screen.getByText(s.tickets[0].name));
+    expect(within(dialog()).queryByLabelText("Ships in")).toBeNull();
+    expect(within(dialog()).getByRole("button", { name: "already complete" })).toBeTruthy();
+  });
+
+  it("closes deferred work from the Register as complete in the release it was finished in", () => {
+    const s = readyStore();
+    const t = s.tickets[0];
+    startWith({ ...s, tickets: s.tickets.map((x) => (x.id === t.id ? { ...x, state: "Deferred" as const } : x)) });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    fireEvent.click(screen.getByText(t.name));
+    const pick = within(dialog()).getByLabelText("Complete in") as HTMLSelectElement;
+    expect(pick.value).toBe("");                                             // no release of its own
+    fireEvent.change(pick, { target: { value: "v0.24" } });
+    fireEvent.click(within(dialog()).getByRole("button", { name: "already complete" }));
+    expect(dialog().textContent).toMatch(/in v0\.24/);
+    fireEvent.click(within(dialog()).getByRole("button", { name: /save ticket/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Plan$/ }));
+    toStep(/Schedule/);
+    expect(colByTitle("v0.24")!.textContent).toContain(t.name);
+    expect(colByTitle("v0.24")!.textContent).toMatch(/1 done/);
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    expect(screen.getAllByText(new RegExp(`^already complete ${ticketLabel(t)} in v0\\.24$`))).toHaveLength(1);
+  });
+
+  it("offers the ticket's own release first when closing it", () => {
+    const s = moveTicketToSprint(readyStore(), 2, "v0.24");
+    openSchedule(s);
+    fireEvent.click(within(colByTitle("v0.24")!).getByRole("button", { name: s.tickets.find((t) => t.id === 2)!.name }));
+    expect((within(dialog()).getByLabelText("Complete in") as HTMLSelectElement).value).toBe("v0.24");
   });
 });
 
@@ -306,6 +694,27 @@ describe("projects page", () => {
     expect(within(detail()).getAllByText(/SSO for the partner portal/).length).toBeGreaterThan(0);
   });
 
+  it("has a No project section for open tickets on no project, which cannot be renamed or removed", () => {
+    const s = freshStore();
+    const loose = s.tickets[0];
+    startWith({ ...s, tickets: s.tickets.map((t) => (t.id === loose.id ? { ...t, projects: [] } : t)) });
+    fireEvent.click(screen.getByRole("button", { name: /^Projects$/ }));
+    const entry = within(list()).getByRole("button", { name: /^No project/ });
+    expect(entry.textContent).toMatch(/No project\s*1/);
+    expect(within(list()).getAllByRole("listitem")).toHaveLength(DEFAULT_PROJECTS.length);   // not a project
+    fireEvent.click(entry);
+    expect(within(detail()).getByRole("heading", { level: 2 }).textContent).toBe("No project");
+    expect(within(detail()).getAllByText(new RegExp(loose.name)).length).toBeGreaterThan(0);
+    expect(within(detail()).queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(within(detail()).queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it("says so when every open ticket has a project", () => {
+    openProjects();
+    fireEvent.click(within(list()).getByRole("button", { name: /^No project/ }));
+    expect(within(detail()).getByText(/Every open ticket belongs to a project/)).toBeTruthy();
+  });
+
   it("switching project switches the tickets", () => {
     openProjects();
     pick("Cinder");
@@ -358,7 +767,7 @@ describe("projects page", () => {
     fireEvent.change(within(row).getByLabelText("Due date"), { target: { value: "2027-02-01" } });
     expect((within(row).getByLabelText("Due date") as HTMLInputElement).value).toBe("2027-02-01");
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
-    expect(screen.getByText(/^due date for \d+$/)).toBeTruthy();
+    expect(screen.getByText(/^due date for (CUST|TKT)-\d+$/)).toBeTruthy();
   });
 
   it("shows a fit warning in Check's words", () => {
@@ -430,9 +839,30 @@ describe("editing in the browser", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
     const head = screen.getAllByRole("row")[0].textContent ?? "";
-    for (const col of ["TKT", "Name", "Projects", "State", "Ships in", "Due", "Score", "Ticket"]) {
+    for (const col of ["Ticket", "Name", "Projects", "State", "Ships in", "Due", "Score", "Link"]) {
       expect(head).toContain(col);
     }
+  });
+
+  it("names a ticket by its CUST key, and finds the asks that still need one filed", () => {
+    const s = freshStore();
+    const linked = { ...s.tickets[0], externalUrl: "https://partnerco.atlassian.net/servicedesk/customer/portal/1/CUST-9001" };
+    const bare = { ...s.tickets[1], externalUrl: null };
+    startWith({ ...s, tickets: [linked, bare] });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    const first = () => screen.getAllByRole("row").slice(1).map((r) => r.querySelector("td")!.textContent);
+    expect(first()).toEqual(expect.arrayContaining(["CUST-9001", `TKT-${String(bare.id).padStart(2, "0")}`]));
+    fireEvent.click(screen.getByLabelText(/needs a CUST ticket \(1\)/));
+    expect(first()).toEqual([`TKT-${String(bare.id).padStart(2, "0")}`]);
+  });
+
+  it("sorts the register by how many projects a ticket touches", () => {
+    const s = freshStore();
+    const wide = { ...s.tickets[0], name: "Widest ask", projects: ["Atlas", "Borealis", "Cinder", "Delta"] };
+    startWith({ ...s, tickets: [...s.tickets.slice(1), wide] });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    fireEvent.click(screen.getByRole("columnheader", { name: "Projects" }));
+    expect(screen.getAllByRole("row")[1].textContent).toContain("Widest ask");
   });
 
   it("allows spaces in stakeholder names and blocks saving an invalid estimate", () => {
@@ -443,14 +873,16 @@ describe("editing in the browser", () => {
     fireEvent.change(stakeholders, { target: { value: "Dana R., Sam T." } });
     expect(stakeholders.value).toBe("Dana R., Sam T.");
 
-    const est = screen.getByLabelText(/Estimated completion/i);
+    const est = screen.getByLabelText(/Effort \(FTE-sprints\)/i);
     fireEvent.change(est, { target: { value: "0" } });
     expect(screen.getByRole("button", { name: /save ticket/i })).toHaveProperty("disabled", true);
-    fireEvent.change(est, { target: { value: "2" } });
+    fireEvent.change(est, { target: { value: "0.5" } });
     expect(screen.getByRole("button", { name: /save ticket/i })).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: /save ticket/i }));
 
-    expect(load().tickets.find((t) => t.name === "Space test")?.stakeholders).toEqual(["Dana R.", "Sam T."]);
+    const saved = load().tickets.find((t) => t.name === "Space test");
+    expect(saved?.stakeholders).toEqual(["Dana R.", "Sam T."]);
+    expect(saved?.estimate).toBe(0.5);
   });
 
   it("sorts Register by Due with dated tickets before undated ones", () => {
@@ -466,16 +898,28 @@ describe("editing in the browser", () => {
 });
 
 describe("export path for updates", () => {
-  it("offers summary, project, and file exports", () => {
+  it("offers summary, project, and print on Decisions", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /decline/i }));
     fireEvent.click(screen.getByRole("button", { name: /record decline/i }));
     fireEvent.click(screen.getByRole("button", { name: /^Decisions$/ }));
     expect(screen.getByRole("button", { name: /copy summary/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /by project/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /download \.csv/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /save as pdf/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /download \.csv/i })).toBeNull();
     expect(screen.getAllByText(/Declined — won't do/).length).toBeGreaterThan(0);
+  });
+
+  it("offers every download from the header on any tab, each saying what it holds", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    const header = within(document.querySelector("header")!);
+    fireEvent.click(header.getByRole("button", { name: /^Export/ }));
+    const menu = within(screen.getByRole("group", { name: "Export" }));
+    for (const name of [/decision summary \(\.md\)/i, /tickets by project \(\.md\)/i, /all tickets \(\.csv\)/i,
+      /all tickets \(\.json\).*cannot be loaded/i, /full backup \(\.json\).*loads back/i]) {
+      expect(menu.getByRole("button", { name })).toBeTruthy();
+    }
   });
 });
 
@@ -538,7 +982,7 @@ describe("release dates and freeze", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Release date"), { target: { value: "2027-03-01" } });
-    fireEvent.click(screen.getByRole("button", { name: /save dates/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save release/i }));
     expect(colByTitle("v0.24")!.textContent).toContain("2027-03-01");
   });
 
@@ -548,7 +992,7 @@ describe("release dates and freeze", () => {
     // freeze v0.24 by hand, then drag something into it
     fireEvent.click(screen.getByRole("button", { name: "v0.24" }));
     fireEvent.change(screen.getByLabelText("Feature freeze"), { target: { value: "2020-01-01" } });
-    fireEvent.click(screen.getByRole("button", { name: /save dates/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save release/i }));
     expect(colByTitle("v0.24")!.textContent).toContain("frozen");
 
     const card = colByTitle(READY)!.querySelector(".tcard")!;
@@ -567,6 +1011,36 @@ describe("release dates and freeze", () => {
     fireEvent.change(screen.getByLabelText("Feature freeze"), { target: { value: "2030-01-01" } });
     expect(screen.getByText(/freeze is after the release date/i)).toBeTruthy();
   });
+
+  it("gives one release its own capacity, and blank returns it to the default", () => {
+    openSchedule();
+    fireEvent.click(screen.getByRole("button", { name: "v0.24" }));
+    const cap = screen.getByLabelText(/^Capacity/) as HTMLInputElement;
+    expect(cap.value).toBe("");
+    expect(cap.placeholder).toMatch(/3 \(default\)/);
+    fireEvent.change(cap, { target: { value: "0" } });
+    expect((screen.getByRole("button", { name: /save release/i }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(cap, { target: { value: "5.5" } });
+    fireEvent.click(screen.getByRole("button", { name: /save release/i }));
+    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/5\.5 FTE-sprints/);
+    expect(colByTitle("v0.23")!.textContent).toMatch(/0\/3 FTE-sprints/);  // others keep the default
+    fireEvent.click(screen.getByRole("button", { name: "v0.24" }));
+    fireEvent.change(screen.getByLabelText(/^Capacity/), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /save release/i }));
+    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/3 FTE-sprints/);
+  });
+
+  it("keeps work done in a release on its column, as the record of what it shipped", () => {
+    let s = moveTicketToSprint(readyStore(), 1, "v0.22");
+    s = { ...s, tickets: s.tickets.map((t) => (t.id === 1 ? { ...t, state: "Done" as const, closed: "2026-10-18" } : t)) };
+    openSchedule(s);
+    const col = colByTitle("v0.22")!;
+    const t = s.tickets.find((x) => x.id === 1)!;
+    expect(col.textContent).toContain(t.name);
+    expect(col.textContent).toMatch(/1 done/);
+    expect(col.textContent).toMatch(/1\/3 FTE-sprints/);                  // its effort still counts there
+    expect(col.querySelector(".tcard.done select")).toBeNull();            // nothing to move
+  });
 });
 
 describe("settings", () => {
@@ -575,13 +1049,13 @@ describe("settings", () => {
 
   it("edits capacity, which every release is measured against, as one revertible change", () => {
     openSchedule();
-    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/8 units/);
+    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/3 FTE-sprints/);
     openSettings();
-    expect(within(dialog()).getByText(/each ticket costs one unit in every release it spans/)).toBeTruthy();
-    fireEvent.change(within(dialog()).getByLabelText("Capacity per release"), { target: { value: "5" } });
+    expect(within(dialog()).getByText(/spends its estimate evenly across the releases it spans/)).toBeTruthy();
+    fireEvent.change(within(dialog()).getByLabelText("Capacity per release"), { target: { value: "4.5" } });
     fireEvent.click(within(dialog()).getByRole("button", { name: "Save settings" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/5 units/);
+    expect(colByTitle("v0.24")!.textContent).toMatch(/0\/4\.5 FTE-sprints — 4\.5 left/);
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
     expect(screen.getByText("edit settings")).toBeTruthy();
   });
@@ -590,7 +1064,7 @@ describe("settings", () => {
     render(<App />);
     openSettings();
     fireEvent.change(within(dialog()).getByLabelText("Capacity per release"), { target: { value: "0" } });
-    expect(within(dialog()).getByText(/A whole number, 1 or more/)).toBeTruthy();
+    expect(within(dialog()).getByText(/More than 0/)).toBeTruthy();
     fireEvent.change(within(dialog()).getByLabelText("Critical"), { target: { value: "-3" } });
     expect(within(dialog()).getByText(/0 or more/)).toBeTruthy();
     expect(within(dialog()).getByRole("button", { name: "Save settings" })).toHaveProperty("disabled", true);
@@ -598,15 +1072,15 @@ describe("settings", () => {
 
   it("restores defaults into the form without saving them", () => {
     const s = freshStore();
-    startWith({ ...s, settings: { ...s.settings, commitTargetPerSprint: 3 } });
+    startWith({ ...s, settings: { ...s.settings, commitTargetPerSprint: 5 } });
     openSettings();
     const cap = within(dialog()).getByLabelText("Capacity per release") as HTMLInputElement;
-    expect(cap.value).toBe("3");
+    expect(cap.value).toBe("5");
     fireEvent.click(within(dialog()).getByRole("button", { name: "Restore defaults" }));
-    expect(cap.value).toBe("8");
+    expect(cap.value).toBe("3");
     fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
     openSettings();
-    expect((within(dialog()).getByLabelText("Capacity per release") as HTMLInputElement).value).toBe("3");
+    expect((within(dialog()).getByLabelText("Capacity per release") as HTMLInputElement).value).toBe("5");
   });
 
   it("records nothing when saved unchanged", () => {
@@ -627,7 +1101,7 @@ describe("history tab", () => {
     expect(colByTitle("v0.22")!.textContent).toContain(name);
 
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
-    expect(screen.getByText(/move \d+ to v0\.22/)).toBeTruthy();
+    expect(screen.getByText(/move (CUST|TKT)-\d+ to v0\.22/)).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole("button", { name: /revert to here/i })[0]);
     fireEvent.click(screen.getByRole("button", { name: /^Plan$/ }));
@@ -639,19 +1113,82 @@ describe("history tab", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
     expect(screen.getByRole("button", { name: /save to file/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /load from file/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /download json/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /restore a backup/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /download backup/i })).toBeTruthy();
   });
 
-  it("keeps reset out of the header, and records it so it can be reverted", () => {
+  it("offers no reset to demo data anywhere", () => {
+    render(<App />);
+    expect(screen.queryByRole("button", { name: /reset to demo/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    expect(screen.queryByRole("button", { name: /reset to demo/i })).toBeNull();
+  });
+
+  const pickFile = (text: string) => {
+    (window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker =
+      vi.fn(async () => [{ getFile: async () => ({ text: async () => text }) }]);
+  };
+  afterEach(() => { delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker; });
+
+  it("restores a picked backup whole, downloading this browser's register first", async () => {
+    const backup = freshStore();
+    backup.tickets = backup.tickets.slice(0, 2);
+    pickFile(serialize(backup));
+    const saved: string[] = [];
+    const createObjectURL = vi.fn((b: Blob) => { void b.text().then((t) => saved.push(t)); return "blob:x"; });
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
-    expect(within(document.querySelector("header")!).queryByRole("button", { name: /reset/i })).toBeNull();
-
     fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
-    fireEvent.click(screen.getByRole("button", { name: /reset to demo data/i }));
-    expect(screen.getByText("reset to demo data")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: /revert to here/i })).toHaveLength(1);
+    await screen.findByText(/no file endpoint/);                       // startup's file check is done
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    expect(await screen.findByText(/restored a backup of 2 tickets.*downloaded first/)).toBeTruthy();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(readStore(saved[0])!.tickets).toHaveLength(freshStore().tickets.length);   // the register it replaced
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/ }));
+    expect(document.querySelectorAll("tbody tr").length).toBe(2);
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("refuses the JSON report, leaving the register as it was", async () => {
+    pickFile(toJson(freshStore()));
+    const confirm = vi.spyOn(window, "confirm");
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    await screen.findByText(/no file endpoint/);
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    expect(await screen.findByText(/not a backup this version can load/)).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(screen.queryByText("restore backup")).toBeNull();
+    vi.restoreAllMocks();
+  });
+});
+
+describe("acting on a register that has changed", () => {
+  const dialog = () => screen.getByRole("dialog");
+
+  it("shows a new proposal instead of applying a stale one", () => {
+    openSchedule();
+    fireEvent.click(screen.getByRole("button", { name: "Auto-optimize" }));
+    const card = colByTitle(READY)!.querySelector(".tcard")!;
+    fireEvent.change(card.querySelector("select")!, { target: { value: "v0.24" } });
+    const waiting = colByTitle(READY)!.querySelectorAll(".tcard").length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByText(/this is a new proposal/)).toBeTruthy();
+    expect(colByTitle(READY)!.querySelectorAll(".tcard")).toHaveLength(waiting);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("closes in the release the editor has just moved the ticket to, and reports a freeze", () => {
+    const s = readyStore();
+    openSchedule(s);
+    fireEvent.click(within(colByTitle(READY)!).getByRole("button", { name: s.tickets[0].name }));
+    fireEvent.change(within(dialog()).getByLabelText("Ships in"), { target: { value: "v0.23" } });
+    expect((within(dialog()).getByLabelText("Complete in") as HTMLSelectElement).value).toBe("v0.23");
+    expect(dialog().textContent).not.toMatch(/scope after freeze/);
+    fireEvent.change(within(dialog()).getByLabelText("Ships in"), { target: { value: "v0.22" } });
+    expect(dialog().textContent).toMatch(/v0\.22 froze on/);
   });
 });

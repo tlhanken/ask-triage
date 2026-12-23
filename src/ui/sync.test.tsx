@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
-import { etagOf } from "../server/localData";
-import { freshStore, serialize } from "../domain/store";
+import { decideWrite, etagOf } from "../server/localData";
+import { recordDecision } from "../domain/decisions";
+import { freshStore, readStore, serialize } from "../domain/store";
 
 /**
  * A stand-in for the dev server's file endpoint, with the same rules: ETag on read,
@@ -13,33 +14,51 @@ import { freshStore, serialize } from "../domain/store";
 class FakeServer {
   file: string | null = null;
   log: string[] = [];
+  /** Files kept beside the register when a restore asked for it. */
+  kept: string[] = [];
   /** Hold GETs until released, to widen the startup window on purpose. */
   private gate: Promise<void> = Promise.resolve();
   private release: () => void = () => {};
+  /** Hold POSTs until released, to make a change while a write is in flight. */
+  private postGate: Promise<void> = Promise.resolve();
+  private releasePost: () => void = () => {};
 
   holdReads() {
     this.gate = new Promise((r) => { this.release = r; });
   }
   releaseReads() { this.release(); }
+  holdWrites() {
+    this.postGate = new Promise((r) => { this.releasePost = r; });
+  }
+  releaseWrites() { this.releasePost(); }
 
   fetch = async (_url: string, init: RequestInit = {}): Promise<Response> => {
     const method = init.method ?? "GET";
     this.log.push(method);
-    const tag = this.file === null ? null : etagOf(this.file);
     if (method === "HEAD" || method === "GET") {
       if (method === "GET") await this.gate;
+      const tag = this.file === null ? null : etagOf(this.file);
       if (this.file === null) return new Response(null, { status: 204 });
       return new Response(method === "HEAD" ? null : this.file, { status: 200, headers: { etag: tag! } });
     }
+    await this.postGate;
+    const tag = this.file === null ? null : etagOf(this.file);
     const headers = (init.headers ?? {}) as Record<string, string>;
     const ifMatch = headers["if-match"] ?? "";
     const stale = this.file === null ? ifMatch !== "" : ifMatch !== tag;
     if (stale) {
       return new Response(JSON.stringify({ ok: false, stale: true, reason: "stale: another tab or machine changed the register file since this copy was loaded" }), { status: 409 });
     }
+    const verdict = decideWrite(this.file, String(init.body));
+    if (!verdict.allow) return new Response(JSON.stringify({ ok: false, stale: false, reason: verdict.reason }), { status: 409 });
+    let kept: string | undefined;
+    if (this.file !== null && headers["x-keep-current"]) {
+      this.kept.push(this.file);
+      kept = `data/register.replaced.${this.kept.length}.json`;
+    }
     this.file = String(init.body);
     const next = etagOf(this.file);
-    return new Response(JSON.stringify({ ok: true, file: "data/register.json", etag: next }), { status: 200, headers: { etag: next } });
+    return new Response(JSON.stringify({ ok: true, file: "data/register.json", etag: next, ...(kept ? { kept } : {}) }), { status: 200, headers: { etag: next } });
   };
 }
 
@@ -229,5 +248,150 @@ describe("closing the tab", () => {
     await waitFor(() => expect(screen.getByText("Shared")).toBeTruthy());
     window.dispatchEvent(new Event("pagehide"));
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("browser storage this version cannot read", () => {
+  it("is left alone, and says so, when it cannot be set aside", async () => {
+    const key = "revel-priority-tracker-v1";
+    localStorage.setItem(key, "not a register");
+    const real = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === `${key}-refused`) throw new Error("quota");
+      real.call(this, k, v);
+    });
+    render(<App />);
+    expect(screen.getByRole("alert").textContent).toMatch(/no change is kept in this browser/);
+    await waitFor(() => expect(server.file).not.toBeNull(), { timeout: 3000 });
+    expect(localStorage.getItem(key)).toBe("not a register");
+    full.mockRestore();
+  });
+});
+
+describe("restoring a backup with the file endpoint", () => {
+  const pickFile = (text: string) => {
+    (window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker =
+      vi.fn(async () => [{ getFile: async () => ({ text: async () => text }) }]);
+  };
+  afterEach(() => {
+    delete (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker;
+    vi.restoreAllMocks();
+  });
+
+  /** A backup: the file's register with one deferral recorded, so it differs. */
+  const backupOf = (raw: string) => recordDecision(readStore(raw)!, 2, "Defer", "waiting on the partner", "2026-11-02");
+
+  const openHistory = async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^History$/ }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/loaded from the register file/), { timeout: 3000 });
+  };
+
+  it("writes the backup, keeps the replaced register beside it, and only then shows it", async () => {
+    server.file = fileWith("Before restore");
+    const before = server.file;
+    pickFile(serialize(backupOf(before)));
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openHistory();
+    server.holdWrites();
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    await screen.findByText(/Restoring the backup/);
+    expect(screen.queryByRole("button")).toBeNull();                          // nothing can be edited meanwhile
+    window.dispatchEvent(new Event("pagehide"));                              // and closing now sends nothing old
+    server.releaseWrites();
+    await waitFor(() => expect(document.body.textContent).toMatch(/restored a backup of .* kept at data\/register\.replaced/), { timeout: 3000 });
+    expect(server.log.filter((m) => m === "POST")).toHaveLength(1);
+    expect(server.kept).toEqual([before]);
+    expect(readStore(server.file!)!.decisions).toHaveLength(1);
+    // A fresh page reads the restore back from the file, whatever the browser holds.
+    cleanup();
+    localStorage.clear();
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^Decisions$/ }));
+    expect(await screen.findAllByText(/waiting on the partner/)).not.toHaveLength(0);
+  });
+
+  it("closes a form opened while the backup was being picked", async () => {
+    server.file = fileWith("Shared");
+    const text = serialize(backupOf(server.file));
+    let choose: () => void = () => {};
+    (window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker = vi.fn(
+      () => new Promise((resolve) => { choose = () => resolve([{ getFile: async () => ({ text: async () => text }) }]); }));
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openHistory();
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    fireEvent.click(screen.getByRole("button", { name: "+ New ticket" }));
+    choose();
+    await waitFor(() => expect(document.body.textContent).toMatch(/restored a backup of/), { timeout: 3000 });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("runs one restore at a time when two pickers were opened", async () => {
+    server.file = fileWith("Shared");
+    const text = serialize(backupOf(server.file));
+    const choose: (() => void)[] = [];
+    (window as unknown as { showOpenFilePicker: unknown }).showOpenFilePicker = vi.fn(
+      () => new Promise((resolve) => { choose.push(() => resolve([{ getFile: async () => ({ text: async () => text }) }])); }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openHistory();
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    server.holdWrites();
+    choose[0]();
+    await screen.findByText(/Restoring the backup/);
+    choose[1]();
+    await new Promise((r) => setTimeout(r, 50));
+    server.releaseWrites();
+    await waitFor(() => expect(document.body.textContent).toMatch(/restored a backup of/), { timeout: 3000 });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(server.kept).toHaveLength(1);
+  });
+
+  it("keeps the file it replaces when a conflict is overwritten", async () => {
+    server.file = fileWith("Shared");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openHistory();
+    server.file = fileWith("Changed elsewhere");
+    const theirs = server.file;
+    fireEvent.click(screen.getByRole("button", { name: "+ New ticket" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Mine" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Save/ }));
+    await screen.findByRole("alert", {}, { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Save to file" }));
+    await waitFor(() => expect(server.file).toContain('"Mine"'), { timeout: 3000 });
+    expect(server.kept).toEqual([theirs]);
+  });
+
+  it("refuses, changing nothing, while this tab has a change not yet written", async () => {
+    server.file = fileWith("Shared");
+    pickFile(serialize(backupOf(server.file)));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await openHistory();
+    server.holdWrites();
+    fireEvent.click(screen.getByRole("button", { name: "+ New ticket" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Unsaved" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Save/ }));
+    await new Promise((r) => setTimeout(r, 900));                              // the autosave is now in flight, held
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/not in the register file yet/));
+    expect(confirm).not.toHaveBeenCalled();
+    server.releaseWrites();
+    await waitFor(() => expect(server.file).toContain('"Unsaved"'), { timeout: 3000 });
+    expect(server.kept).toEqual([]);
+  });
+
+  it("refuses a restore whose write is stale, and keeps nothing", async () => {
+    server.file = fileWith("Shared");
+    pickFile(serialize(backupOf(server.file)));
+    vi.spyOn(window, "confirm").mockImplementation(() => {
+      server.file = fileWith("Changed elsewhere");                            // another tab saves meanwhile
+      return true;
+    });
+    await openHistory();
+    fireEvent.click(screen.getByRole("button", { name: /restore a backup/i }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/not restored: stale/), { timeout: 3000 });
+    expect(server.file).toContain("Changed elsewhere");
+    expect(server.kept).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toMatch(/Another tab or machine changed/);
   });
 });

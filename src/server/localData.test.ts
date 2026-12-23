@@ -2,10 +2,15 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import nodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { backupPath, decideVersion, decideWrite, etagOf, localDataFile } from "./localData";
+import { freshStore, serialize, STORE_VERSION } from "../domain/store";
+import { backupPath, decideVersion, decideWrite, etagOf, isWithin, knownHost, localDataFile, MAX_BYTES } from "./localData";
 
-const register = (n: number): string =>
-  JSON.stringify({ version: 3, tickets: Array.from({ length: n }, (_, i) => ({ id: i + 1 })), decisions: [], history: [] });
+/** A real register with n tickets, so the server's validator (the app's own) accepts it. */
+const register = (n: number, version: number = STORE_VERSION): string => {
+  const s = freshStore(new Date("2026-10-18T12:00:00Z"));
+  const tickets = Array.from({ length: n }, (_, i) => ({ ...s.tickets[i % s.tickets.length], id: i + 1 }));
+  return JSON.stringify({ ...s, version, tickets, nextTicketId: n + 1 });
+};
 
 describe("decideWrite", () => {
   it("allows an ordinary write", () => {
@@ -13,7 +18,7 @@ describe("decideWrite", () => {
   });
 
   it("is not fooled by indentation", () => {
-    const pretty = JSON.stringify({ version: 3, tickets: [{ id: 1 }], decisions: [], history: [] }, null, 2) + "\n";
+    const pretty = `${JSON.stringify(JSON.parse(register(1)), null, 2)}\n`;
     expect(decideWrite(pretty, register(2)).allow).toBe(true);
     expect(decideWrite(register(2), JSON.stringify({ tickets: [] }, null, 2)).allow).toBe(false);
   });
@@ -33,6 +38,16 @@ describe("decideWrite", () => {
     expect(decideWrite(register(3), "not json").allow).toBe(false);
     expect(decideWrite(register(3), JSON.stringify({ tickets: "nope" })).allow).toBe(false);
     expect(decideWrite(register(3), JSON.stringify({})).allow).toBe(false);
+  });
+
+  it("refuses a register the app could not load, however many tickets it has", () => {
+    const s = JSON.parse(register(3));
+    const bad = [
+      { ...s, decisions: [null] },
+      { ...s, tickets: [{ id: 1 }, { id: 2 }] },
+      { ...s, version: 3 },
+    ];
+    for (const x of bad) expect(decideWrite(register(3), JSON.stringify(x))).toMatchObject({ allow: false, reason: expect.stringMatching(/cannot read|can read/) });
   });
 });
 
@@ -110,6 +125,25 @@ describe("the data endpoint", () => {
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body).reason).toMatch(/replace 14 tickets with none/);
     expect(JSON.parse(await fs.readFile(file, "utf8")).tickets).toHaveLength(14);   // untouched
+  });
+
+  it("refuses a request by a name another site could point here, reading and writing", async () => {
+    await post(register(2));
+    for (const method of ["GET", "HEAD", "POST"]) {
+      const res = new FakeRes();
+      handler(new FakeReq("/__data", method, "", { host: "evil.example:5173", "content-type": "application/json" }), res,
+        () => { throw new Error("should not fall through"); });
+      await res.done;
+      expect(res.statusCode).toBe(403);
+      expect(res.body).not.toContain("tickets");
+    }
+  });
+
+  it("refuses a body too large to be a register, and writes nothing", async () => {
+    await post(register(2));
+    const res = await post("x".repeat(MAX_BYTES + 1));
+    expect(res.statusCode).toBe(413);
+    expect(JSON.parse(await fs.readFile(file, "utf8")).tickets).toHaveLength(2);
   });
 
   it("serves the file back, and reports 204 when there is none", async () => {
@@ -230,13 +264,13 @@ describe("the data endpoint", () => {
   // -------------------------------------------------------------- format changes
 
   it("keeps a copy of the old file when a write changes the format version", async () => {
-    await post(register(3));
-    const old = await fs.readFile(file, "utf8");
-    const next = JSON.stringify({ version: 4, tickets: [{ id: 1 }], decisions: [], history: [] });
+    const old = register(3, STORE_VERSION - 1);                    // an older register, left on disk
+    await fs.writeFile(file, old, "utf8");
+    const next = register(1);
     const res = await post(next);
     expect(res.statusCode).toBe(200);
     const backup = JSON.parse(res.body).backup as string;
-    expect(nodePath.basename(backup)).toMatch(/^register\.v3\..+\.json$/);
+    expect(nodePath.basename(backup)).toMatch(new RegExp(`^register\\.v${STORE_VERSION - 1}\\..+\\.json$`));
     expect(await fs.readFile(backup, "utf8")).toBe(old);
     expect(await fs.readFile(file, "utf8")).toBe(next);
   });
@@ -245,6 +279,31 @@ describe("the data endpoint", () => {
     await post(register(3));
     const res = await post(register(4));
     expect(JSON.parse(res.body).backup).toBeUndefined();
+    expect(await fs.readdir(dir)).toEqual(["register.json"]);
+  });
+
+  it("keeps the replaced register beside it when a restore or overwrite asks, and says where", async () => {
+    await post(register(3));
+    const before = await fs.readFile(file, "utf8");
+    const res = await post(register(5), { "content-type": "application/json", host: "localhost:5173", "x-keep-current": "1" });
+    expect(res.statusCode).toBe(200);
+    const kept = JSON.parse(res.body).kept as string;
+    expect(nodePath.basename(kept)).toMatch(/^register\.replaced\..+\.json$/);
+    expect(await fs.readFile(kept, "utf8")).toBe(before);
+    expect(JSON.parse(await fs.readFile(file, "utf8")).tickets).toHaveLength(5);
+  });
+
+  it("does not replace a file it cannot read", async () => {
+    await fs.mkdir(file, { recursive: true });                // reading a directory fails, and not with ENOENT
+    const res = await post(register(3));
+    expect(res.statusCode).toBe(500);
+    expect((await fs.stat(file)).isDirectory()).toBe(true);
+  });
+
+  it("keeps nothing for a refused restore", async () => {
+    await post(register(3));
+    const res = await post(register(5), { "content-type": "application/json", host: "localhost:5173", "x-keep-current": "1" }, '"stale"');
+    expect(res.statusCode).toBe(409);
     expect(await fs.readdir(dir)).toEqual(["register.json"]);
   });
 
@@ -267,7 +326,8 @@ describe("the data endpoint", () => {
   });
 
   it("preserves multi-byte UTF-8 characters split across chunks", async () => {
-    const payload = JSON.stringify({ version: 5, tickets: [{ id: 1, name: "TKT-01 — em-dash" }], decisions: [], history: [] });
+    const s = JSON.parse(register(1));
+    const payload = serialize({ ...s, tickets: [{ ...s.tickets[0], name: "TKT-01 — em-dash" }] });
     const bytes = Buffer.from(payload, "utf8");
     const split = bytes.indexOf(0xe2) + 1;                        // mid-character inside "—"
     const req = new FakeReq("/__data", "POST", "", { "content-type": "application/json", host: "localhost:5173" });
@@ -309,5 +369,26 @@ describe("backupPath", () => {
     const p = backupPath("/data/register.json", 3, new Date("2026-11-01T20:15:00.123Z"));
     expect(p).toBe(nodePath.join("/data", "register.v3.2026-11-01T20-15-00-123Z.json"));
     expect(nodePath.basename(backupPath("/d/r.json", null))).toMatch(/^r\.vunknown\./);
+    expect(nodePath.basename(backupPath("/d/r.json", "replaced"))).toMatch(/^r\.replaced\./);
+  });
+});
+
+describe("who the endpoint answers", () => {
+  it("knows localhost, IP addresses and the configured host, and no other name", () => {
+    for (const h of ["localhost:5173", "127.0.0.1:5173", "[::1]:5173", "100.64.0.1:5173", "app.localhost"]) {
+      expect(knownHost(h)).toBe(true);
+    }
+    expect(knownHost("evil.example:5173")).toBe(false);
+    expect(knownHost("")).toBe(false);
+    expect(knownHost("box.example:5173", "box.example")).toBe(true);
+  });
+});
+
+describe("a register inside a served folder", () => {
+  it("is recognised, even in a folder whose name starts with two dots", () => {
+    expect(isWithin("public", "public/r.json")).toBe(true);
+    expect(isWithin("public", "public/..old/r.json")).toBe(true);
+    expect(isWithin("public", "data/register.json")).toBe(false);
+    expect(isWithin("public", "public/../r.json")).toBe(false);
   });
 });

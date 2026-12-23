@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { recordDecision } from "./decisions";
+import { lastSetAside, recordDecision, revisitDue } from "./decisions";
+import { decisionsToMarkdown } from "./exporters";
 import { HISTORY_CAP, planRevert, revertTo, withHistory } from "./history";
-import { addSprint, blankTicket, createTicket, deleteTicket, freshStore, moveTicketToSprint, readStore, resetToSeed, serialize, STORE_VERSION, updateTicket } from "./store";
+import { addSprint, blankTicket, checkRestore, createTicket, deleteTicket, freshStore, moveTicketToSprint, readStore, restoreBackup, serialize, STORE_VERSION, updateTicket } from "./store";
 import { NOW, freezeClock } from "./test-fixtures";
 
 freezeClock();
@@ -53,12 +54,15 @@ describe("history and revert", () => {
     expect(s2.nextTicketId).toBe(nextId);
   });
 
-  it("a reset to demo data is recorded, and reverting it brings the register back", () => {
-    const s = createTicket(freshStore(), { ...blankTicket(), name: "real work" });
-    const s1 = withHistory(s, "reset to demo data", resetToSeed, NOW);
-    expect(s1.history).toHaveLength(1);
-    expect(s1.tickets.some((t) => t.name === "real work")).toBe(false);
-    expect(revertTo(s1, 0, NOW).tickets.some((t) => t.name === "real work")).toBe(true);
+  it("restoring a backup replaces the register whole, so nothing of the old one mixes in", () => {
+    const backup = recordDecision(freshStore(), 1, "Defer", "later", "2026-11-02", NOW);
+    const s = withHistory(createTicket(freshStore(), { ...blankTicket(), name: "real work" }), "move 1",
+      (cur) => moveTicketToSprint(cur, 1, "v0.24", NOW), NOW);
+    const s1 = restoreBackup(s, backup);
+    expect(s1.tickets).toEqual(backup.tickets);
+    expect(s1.decisions).toEqual(backup.decisions);
+    expect(s1.history).toEqual(backup.history);
+    expect(s1.settings).toEqual(backup.settings);
   });
 
   // ------------------------------------------------- change records, not states
@@ -162,17 +166,112 @@ describe("history and revert", () => {
 
   it("refuses a save in the full-copy history format whole", () => {
     const old = { ...freshStore(), version: 3 };
-    expect(STORE_VERSION).toBe(5);
+    expect(STORE_VERSION).toBe(8);
     expect(readStore(JSON.stringify(old))).toBeNull();
   });
 
-  it("a reset never reuses an id and keeps the decision log", () => {
-    let s = freshStore();
+  it("a restore never reuses an id the replaced register had given out", () => {
+    let s = createTicket(freshStore(), { ...blankTicket(), name: "newer" });
     s = recordDecision(s, 1, "Defer", "later", "2026-11-02", NOW);
-    const before = s.nextTicketId;
-    const s1 = resetToSeed(s);
-    expect(Math.min(...s1.tickets.map((t) => t.id))).toBe(before);
-    expect(s1.nextTicketId).toBe(before + s1.tickets.length);
-    expect(s1.decisions).toEqual(s.decisions);
+    const s1 = restoreBackup(s, freshStore());
+    expect(s1.nextTicketId).toBe(s.nextTicketId);
+    expect(s1.nextDecisionId).toBe(s.nextDecisionId);
+  });
+
+  it("a restored deferral comes back on the backup's day, not on a later one from the replaced register", () => {
+    const backup = recordDecision(freshStore(), 2, "Defer", "waiting on the partner", "2026-11-02", NOW);
+    const mine = recordDecision(freshStore(), 2, "Defer", "pushed again", "2026-11-30", NOW);
+    const s1 = restoreBackup(mine, backup);
+    expect(lastSetAside(s1, 2)).toMatchObject({ revisit: "2026-11-02", reason: "waiting on the partner" });
+    expect(revisitDue(s1, new Date("2026-11-02T12:00:00Z")).map((r) => r.ticket.id)).toEqual([2]);
+  });
+
+  it("refuses a backup with no tickets, or one that matches the register already", () => {
+    const s = freshStore();
+    expect(checkRestore(s, { ...s, tickets: [] })).toMatchObject({ ok: false, reason: expect.stringMatching(/no tickets/) });
+    expect(checkRestore(s, readStore(serialize(s))!)).toMatchObject({ ok: false, reason: expect.stringMatching(/matches/) });
+    expect(checkRestore(s, recordDecision(s, 1, "Defer", "later", "2026-11-02", NOW))).toEqual({ ok: true });
+  });
+
+  it("refuses a backup with duplicate ids, an id past the counter, or a bad due date", () => {
+    const s = freshStore();
+    const dup = { ...s, tickets: [s.tickets[0], s.tickets[0]] };
+    const past = { ...s, nextTicketId: s.tickets[0].id };
+    const badDue = { ...s, tickets: [{ ...s.tickets[0], dueDate: 20261102 }] };
+    for (const x of [dup, past, badDue]) expect(readStore(JSON.stringify(x))).toBeNull();
+    expect(readStore(serialize(s))).not.toBeNull();
+  });
+
+  it("refuses a revert that would put back a ticket no load path would read", () => {
+    const s = withHistory(freshStore(), "move 1", (cur) => moveTicketToSprint(cur, 1, "v0.24", NOW), NOW);
+    for (const patch of [{ estimate: 0 }, { stakeholders: null }]) {
+      const bad = { ...s, history: [{ ...s.history[0], tickets: { 1: { ...s.history[0].tickets[1]!, ...patch } } }] } as typeof s;
+      expect(planRevert(bad, 0)).toMatchObject({ ok: false });
+    }
+    for (const patch of [{ order: [1, 1] }, { settings: { ...s.settings, projects: undefined } }]) {
+      const bad = { ...s, history: [{ ...s.history[0], ...patch }] } as typeof s;
+      expect(planRevert(bad, 0)).toMatchObject({ ok: false });
+    }
+    expect(planRevert(s, 0)).toMatchObject({ ok: true });
+  });
+
+  it("refuses a register whose decisions, releases, settings or history a screen could not read", () => {
+    const s = recordDecision(freshStore(), 1, "Defer", "later", "2026-11-02", NOW);
+    const d = s.decisions[0];
+    const sp = s.settings.sprints[0];
+    const bad = [
+      { ...s, decisions: [null] },
+      { ...s, decisions: [{ ...d, projects: "Atlas" }] },
+      { ...s, decisions: [{ ...d, action: "Shrug" }] },
+      { ...s, decisions: [{ ...d, id: s.nextDecisionId }] },
+      { ...s, decisions: [d, d] },
+      { ...s, settings: { ...s.settings, sprints: [{ ...sp, release: 20261102 }] } },
+      { ...s, settings: { ...s.settings, sprints: [sp, sp] } },
+      { ...s, settings: { ...s.settings, weights: { ...s.settings.weights, critical: "high" } } },
+      { ...s, tickets: [{ ...s.tickets[0], state: "Maybe" }] },
+      { ...s, tickets: [{ ...s.tickets[0], estimate: -1 }] },
+      { ...s, nextTicketId: Number.MAX_SAFE_INTEGER + 2 },
+      { ...s, history: [null] },
+    ];
+    for (const x of bad) expect(readStore(JSON.stringify(x))).toBeNull();
+    expect(readStore(serialize(s))).not.toBeNull();
+  });
+});
+
+describe("reverting a later deferral", () => {
+  const later = new Date("2026-10-25T12:00:00Z");
+  const defer = (reason: string, revisit: string, at: Date) => (cur: ReturnType<typeof freshStore>) =>
+    recordDecision(cur, 1, "Defer", reason, revisit, at);
+  const first = withHistory(freshStore(), "defer", defer("first", "2026-11-02", NOW), NOW);
+  const twice = withHistory(first, "defer again", defer("second", "2026-12-07", later), later);
+
+  it("brings back the earlier revisit date, and reverting that brings the later one", () => {
+    const back = revertTo(twice, 1, new Date("2026-10-26T12:00:00Z"));
+    expect(lastSetAside(back, 1)).toMatchObject({ revisit: "2026-11-02", reason: "first" });
+    const again = revertTo(back, 2, new Date("2026-10-27T12:00:00Z"));
+    expect(lastSetAside(again, 1)).toMatchObject({ revisit: "2026-12-07", reason: "second" });
+  });
+
+  it("does not report it as a third deferral", () => {
+    const back = revertTo(twice, 1, new Date("2026-10-26T12:00:00Z"));
+    expect(decisionsToMarkdown(back, later)).toContain("## Deferred (2)");
+    expect(readStore(serialize(back))).not.toBeNull();
+  });
+});
+
+describe("a decision that changes no ticket", () => {
+  const deferred = () => recordDecision(freshStore(NOW), 1, "Defer", "first", "2026-10-19", NOW);
+  const again = () => withHistory(deferred(), "defer again",
+    (cur) => recordDecision(cur, 1, "Defer", "second", "2026-11-02", NOW), NOW);
+
+  it("is still recorded", () => {
+    const s = again();
+    expect(s.history).toHaveLength(1);
+    expect(lastSetAside(s, 1)).toMatchObject({ reason: "second" });
+  });
+
+  it("is undone by a revert, even when both were logged in the same instant", () => {
+    const back = revertTo(again(), 0, NOW);
+    expect(lastSetAside(back, 1)).toMatchObject({ revisit: "2026-10-19", reason: "first", restated: true });
   });
 });
